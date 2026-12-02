@@ -92,6 +92,18 @@ describe('PreliveSettings — discoverable pairing', () => {
     expect(screen.getByText(new RegExp(new Date(lastFetchAt).toLocaleString().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'))).toBeInTheDocument()
   })
 
+  test('setup instructions ask for games:read and moments:write, the latter only for Mark moment', async () => {
+    setupApi()
+
+    renderPanel()
+
+    await screen.findByRole('button', { name: /open prelive api keys/i })
+    expect(screen.getAllByText('games:read').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('moments:write').length).toBeGreaterThan(0)
+    expect(screen.getByText(/only for the Mark moment pad/i)).toBeInTheDocument()
+    expect(screen.queryByText('ONLY')).not.toBeInTheDocument()
+  })
+
   test('a rejected (401/403) key shows a distinct reconnect state, not a generic error', async () => {
     setupApi({
       preliveGetStatus: vi.fn().mockResolvedValue({

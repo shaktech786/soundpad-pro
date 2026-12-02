@@ -158,8 +158,11 @@ export const PreliveSettings: React.FC<PreliveSettingsProps> = ({ onClose }) => 
               <ol className="list-decimal list-inside space-y-1">
                 <li>
                   Click <span className={`font-semibold ${headingClass}`}>Open Prelive API Keys</span> above,
-                  create a new key, and check <span className={`font-semibold ${headingClass}`}>ONLY</span>{' '}
-                  the <span className={`font-semibold ${headingClass}`}>games:read</span> scope
+                  create a new key, and check the{' '}
+                  <span className={`font-semibold ${headingClass}`}>games:read</span> and{' '}
+                  <span className={`font-semibold ${headingClass}`}>moments:write</span> scopes
+                  (<span className={`font-semibold ${headingClass}`}>moments:write</span> is only for the Mark
+                  moment pad)
                 </li>
                 <li>Copy the key (it&apos;s shown only once)</li>
                 <li>
@@ -169,7 +172,8 @@ export const PreliveSettings: React.FC<PreliveSettingsProps> = ({ onClose }) => 
               </ol>
               <div className={`mt-3 pt-3 border-t ${theme === 'light' ? 'border-gray-300' : 'border-gray-700'}`}>
                 Treat the key like a password — it&apos;s stored locally and never shown again. Grant it
-                nothing beyond <span className={`font-semibold ${headingClass}`}>games:read</span>. Revoke it
+                nothing beyond <span className={`font-semibold ${headingClass}`}>games:read</span> and{' '}
+                <span className={`font-semibold ${headingClass}`}>moments:write</span>. Revoke it
                 anytime in prelive&apos;s settings to cut off access immediately.
               </div>
             </div>

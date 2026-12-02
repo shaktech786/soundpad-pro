@@ -32,6 +32,7 @@ interface OBSActionAssignerProps {
   obsConnected: boolean
   liveSplitConnected: boolean
   discordConnected: boolean
+  preliveConnected: boolean
 }
 
 const OBS_ACTION_TYPES = [
@@ -97,6 +98,10 @@ const DISCORD_ACTION_TYPES = [
   { value: 'push_to_talk', label: '🎙️ Push-to-Talk', needsParams: false, category: 'Voice', service: 'discord' }
 ]
 
+const PRELIVE_ACTION_TYPES = [
+  { value: 'mark_moment', label: '📍 Mark moment', needsParams: false, category: 'Stream', service: 'prelive' }
+]
+
 export const OBSActionAssigner: React.FC<OBSActionAssignerProps> = ({
   buttonIndex,
   currentAction,
@@ -114,10 +119,11 @@ export const OBSActionAssigner: React.FC<OBSActionAssignerProps> = ({
   onClose,
   obsConnected,
   liveSplitConnected,
-  discordConnected
+  discordConnected,
+  preliveConnected
 }) => {
   const { theme } = useTheme()
-  const [selectedTab, setSelectedTab] = useState<'sound' | 'obs' | 'livesplit' | 'discord'>(
+  const [selectedTab, setSelectedTab] = useState<'sound' | 'obs' | 'livesplit' | 'discord' | 'prelive'>(
     currentSound ? 'sound' : currentAction?.service || 'sound'
   )
   const [selectedType, setSelectedType] = useState<string>(currentAction?.type || '')
@@ -186,7 +192,9 @@ export const OBSActionAssigner: React.FC<OBSActionAssignerProps> = ({
       ? OBS_ACTION_TYPES
       : selectedTab === 'discord'
         ? DISCORD_ACTION_TYPES
-        : LIVESPLIT_ACTION_TYPES
+        : selectedTab === 'prelive'
+          ? PRELIVE_ACTION_TYPES
+          : LIVESPLIT_ACTION_TYPES
   const selectedActionType = ACTION_TYPES.find(a => a.value === selectedType)
 
   // Keyboard support: Escape to close, Enter to submit
@@ -220,7 +228,7 @@ export const OBSActionAssigner: React.FC<OBSActionAssignerProps> = ({
 
     const action: any = {
       type: selectedType as any,
-      service: selectedTab as 'obs' | 'livesplit' | 'discord'
+      service: selectedTab as 'obs' | 'livesplit' | 'discord' | 'prelive'
     }
 
     if (selectedTab === 'obs' && selectedActionType?.needsParams && 'param' in selectedActionType && selectedActionType.param) {
@@ -395,6 +403,27 @@ export const OBSActionAssigner: React.FC<OBSActionAssignerProps> = ({
               <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-indigo-400" aria-label="Discord action assigned" />
             )}
             🎙️ Discord {!discordConnected && '(Disconnected)'}
+          </button>
+          <button
+            onClick={() => {
+              setSelectedTab('prelive')
+              setSelectedType('')
+              setParamValue('')
+              setError(null)
+            }}
+            disabled={!preliveConnected}
+            className={`relative flex-1 px-4 py-3 rounded-lg font-bold transition-all ${
+              selectedTab === 'prelive'
+                ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white'
+                : preliveConnected
+                ? inactiveTabClass
+                : disabledTabClass
+            }`}
+          >
+            {currentAction?.service === 'prelive' && (
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400" aria-label="Prelive action assigned" />
+            )}
+            🎥 Prelive {!preliveConnected && '(Disconnected)'}
           </button>
         </div>
 
@@ -607,11 +636,11 @@ export const OBSActionAssigner: React.FC<OBSActionAssignerProps> = ({
           )}
 
           {/* OBS/LiveSplit/Discord Action Type Selection */}
-          {(selectedTab === 'obs' || selectedTab === 'livesplit' || selectedTab === 'discord') && (
+          {(selectedTab === 'obs' || selectedTab === 'livesplit' || selectedTab === 'discord' || selectedTab === 'prelive') && (
             <>
               <div>
                 <label className={`block text-sm font-medium mb-3 ${labelClass}`}>
-                  Select {selectedTab === 'obs' ? 'OBS' : selectedTab === 'discord' ? 'Discord' : 'LiveSplit'} Action
+                  Select {selectedTab === 'obs' ? 'OBS' : selectedTab === 'discord' ? 'Discord' : selectedTab === 'prelive' ? 'Prelive' : 'LiveSplit'} Action
                 </label>
                 <div className="grid grid-cols-2 gap-3">
                   {ACTION_TYPES.map(action => (

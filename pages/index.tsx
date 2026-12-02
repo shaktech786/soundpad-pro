@@ -121,6 +121,29 @@ export default function Home() {
   const { connected: liveSplitConnected, executeAction: executeLiveSplitAction } = useLiveSplit()
   const { connected: discordConnected, voiceState: discordVoiceState, executeAction: executeDiscordAction, setPushToTalk: setDiscordPushToTalk } = useDiscord()
   const { connected: preliveConnected, gameCount: preliveGameCount } = usePrelive()
+  const [markNotice, setMarkNotice] = useState<string | null>(null)
+  const markInFlight = useRef(false)
+  const markNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const markMoment = useCallback(async () => {
+    if (markInFlight.current) return
+    markInFlight.current = true
+    try {
+      const api = (window as any).electronAPI
+      const result = api?.preliveMarkMoment
+        ? await api.preliveMarkMoment()
+        : { ok: false, message: 'Could not reach Prelive.' }
+      setMarkNotice(result.message)
+    } catch {
+      setMarkNotice('Could not reach Prelive.')
+    } finally {
+      markInFlight.current = false
+    }
+    if (markNoticeTimer.current) clearTimeout(markNoticeTimer.current)
+    markNoticeTimer.current = setTimeout(() => setMarkNotice(null), 4000)
+  }, [])
+  useEffect(() => () => {
+    if (markNoticeTimer.current) clearTimeout(markNoticeTimer.current)
+  }, [])
   const discordDeafened = discordConnected && !!discordVoiceState?.deafened
   const discordMuted = discordConnected && !!discordVoiceState?.muted
   // Deafen implies mute in Discord, so it takes visual precedence.
@@ -462,6 +485,8 @@ export default function Home() {
                   executeLiveSplitAction(action as LiveSplitAction, false)
                 } else if (action.service === 'discord' && discordConnected) {
                   executeDiscordAction(action as DiscordAction)
+                } else if (action.service === 'prelive') {
+                  void markMoment()
                 }
               }
             } else if (trigger.type === 'stop') {
@@ -621,6 +646,8 @@ export default function Home() {
             } else {
               executeDiscordAction(combinedAction as DiscordAction)
             }
+          } else if (combinedAction.service === 'prelive') {
+            void markMoment()
           }
         }
       }
@@ -649,7 +676,7 @@ export default function Home() {
     })
 
     prevButtonStates.current = new Map(buttonStates)
-  }, [buttonStates, soundMappings, buttonVolumes, drumPadButtons, playSound, reverseButtonMapping, stopButton, stopAll, assigningStopButton, configuringLinkedButtons, linkedButtons, combinedActions, obsConnected, liveSplitConnected, discordConnected, executeOBSAction, executeLiveSplitAction, executeDiscordAction, setDiscordPushToTalk, buttonMappingLoading, soundMappingsLoading])
+  }, [buttonStates, soundMappings, buttonVolumes, drumPadButtons, playSound, reverseButtonMapping, stopButton, stopAll, assigningStopButton, configuringLinkedButtons, linkedButtons, combinedActions, obsConnected, liveSplitConnected, discordConnected, executeOBSAction, executeLiveSplitAction, executeDiscordAction, setDiscordPushToTalk, markMoment, buttonMappingLoading, soundMappingsLoading])
 
   const handlePlaySound = useCallback((url: string, buttonIndex?: number) => {
     const cleanUrl = url.split('#')[0]
@@ -771,8 +798,10 @@ export default function Home() {
       // A click is a momentary press+release; executeAction models push_to_talk
       // as a brief unmute→remute, so click-to-test works for every Discord action.
       executeDiscordAction(action as DiscordAction)
+    } else if (action.service === 'prelive') {
+      void markMoment()
     }
-  }, [obsConnected, liveSplitConnected, discordConnected, executeOBSAction, executeLiveSplitAction, executeDiscordAction])
+  }, [obsConnected, liveSplitConnected, discordConnected, executeOBSAction, executeLiveSplitAction, executeDiscordAction, markMoment])
 
   // --- Format stop button label ---
   const stopButtonLabel = stopButton !== null
@@ -1420,6 +1449,15 @@ export default function Home() {
         </div>
       )}
 
+      {markNotice && (
+        <div
+          role="status"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-lg bg-gray-900 text-white text-sm shadow-lg border border-gray-700"
+        >
+          {markNotice}
+        </div>
+      )}
+
       {showPreliveSettings && (
         <div className="fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-50 p-4">
           <div className="max-w-4xl w-full">
@@ -1452,6 +1490,7 @@ export default function Home() {
           obsConnected={obsConnected}
           liveSplitConnected={liveSplitConnected}
           discordConnected={discordConnected}
+          preliveConnected={preliveConnected}
           onAssign={(action) => {
             logger.log(`Assigning action to button ${assigningAction}:`, action)
             if (action) {

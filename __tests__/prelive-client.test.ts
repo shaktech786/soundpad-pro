@@ -347,3 +347,115 @@ describe('PreliveClient scheduling', () => {
     client.stop()
   })
 })
+
+describe('PreliveClient.markMoment', () => {
+  function makeMarkClient(
+    httpPostJson: (url: string, headers: Record<string, string>, body: unknown) => Promise<any>,
+    storeInitial: Record<string, any> = { [API_KEY_STORE_KEY]: 'prl_live_abc' },
+  ) {
+    const store = makeStore(storeInitial)
+    const httpGetJson = vi.fn(async () => ({ data: { games: ['Halo'] } }))
+    const client = new PreliveClient({ store, logger: silentLogger, httpGetJson, httpPostJson })
+    return { client, httpGetJson }
+  }
+
+  test('POSTs to the mark endpoint with the stored key as a Bearer header', async () => {
+    const httpPostJson = vi.fn(async () => ({
+      data: { marked: true, message: 'Marked 0:11:04 to 0:12:49.', range: null, twitch: 'created' },
+    }))
+    const { client } = makeMarkClient(httpPostJson)
+
+    await client.markMoment()
+
+    expect(httpPostJson).toHaveBeenCalledTimes(1)
+    const [url, headers] = httpPostJson.mock.calls[0] as unknown as [string, Record<string, string>]
+    expect(url).toBe('https://prelive.ai/api/v1/streams/mark')
+    expect(headers.Authorization).toBe('Bearer prl_live_abc')
+  })
+
+  test('sends an optional label as JSON and no body otherwise', async () => {
+    const httpPostJson = vi.fn(async () => ({ data: { marked: true, message: 'ok' } }))
+    const { client } = makeMarkClient(httpPostJson)
+
+    await client.markMoment()
+    await client.markMoment('boss kill')
+
+    expect((httpPostJson.mock.calls[0] as unknown[])[2]).toBeUndefined()
+    expect((httpPostJson.mock.calls[1] as unknown[])[2]).toEqual({ label: 'boss kill' })
+  })
+
+  test('a marked moment returns ok with the server message', async () => {
+    const { client } = makeMarkClient(async () => ({
+      data: { marked: true, message: 'Marked 0:11:04 to 0:12:49.', range: { startSec: 664, endSec: 769 }, twitch: 'created' },
+    }))
+    expect(await client.markMoment()).toEqual({ ok: true, message: 'Marked 0:11:04 to 0:12:49.' })
+  })
+
+  test('a 200 with marked:false returns not ok with the server message', async () => {
+    const { client } = makeMarkClient(async () => ({
+      data: { marked: false, message: 'Not marked: you are not live.', range: null, twitch: 'not_live' },
+    }))
+    expect(await client.markMoment()).toEqual({ ok: false, message: 'Not marked: you are not live.' })
+  })
+
+  test('no stored key returns the connect hint without a request', async () => {
+    const httpPostJson = vi.fn()
+    const { client } = makeMarkClient(httpPostJson, {})
+    expect(await client.markMoment()).toEqual({ ok: false, message: 'Connect Prelive in Settings first.' })
+    expect(httpPostJson).not.toHaveBeenCalled()
+  })
+
+  test.each([401, 403])('HTTP %i returns the missing-scope message', async (statusCode) => {
+    const { client } = makeMarkClient(async () => {
+      throw Object.assign(new Error('rejected'), { statusCode })
+    })
+    expect(await client.markMoment()).toEqual({
+      ok: false,
+      message:
+        'This key cannot mark moments. Create a Prelive key with the "moments:write" scope and reconnect.',
+    })
+  })
+
+  test.each([
+    ['a 500', () => Object.assign(new Error('boom'), { statusCode: 500 })],
+    ['a network error', () => new Error('offline')],
+  ])('%s returns "Could not reach Prelive." and never throws', async (_name, makeErr) => {
+    const { client } = makeMarkClient(async () => {
+      throw makeErr()
+    })
+    expect(await client.markMoment()).toEqual({ ok: false, message: 'Could not reach Prelive.' })
+  })
+
+  test('a malformed 200 body returns "Could not reach Prelive."', async () => {
+    const { client } = makeMarkClient(async () => ({ nope: true }))
+    expect(await client.markMoment()).toEqual({ ok: false, message: 'Could not reach Prelive.' })
+  })
+
+  test('a failed mark leaves the games-history connection status untouched', async () => {
+    const { client } = makeMarkClient(async () => {
+      throw Object.assign(new Error('rejected'), { statusCode: 403 })
+    })
+    await client.refresh()
+    const before = client.getStatus()
+
+    await client.markMoment()
+
+    expect(client.getStatus()).toEqual(before)
+    expect(before.connected).toBe(true)
+  })
+
+  test('never logs the key', async () => {
+    const logger = { error: vi.fn(), info: vi.fn(), warn: vi.fn(), log: vi.fn() }
+    const store = makeStore({ [API_KEY_STORE_KEY]: 'prl_live_secret' })
+    const client = new PreliveClient({
+      store,
+      logger,
+      httpPostJson: async () => {
+        throw new Error('offline')
+      },
+    })
+    await client.markMoment()
+    const logged = JSON.stringify(Object.values(logger).flatMap((fn) => fn.mock.calls))
+    expect(logged).not.toContain('prl_live_secret')
+  })
+})

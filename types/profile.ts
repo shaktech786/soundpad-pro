@@ -14,6 +14,7 @@ export type CombinedAction =
   | (OBSAction & { service: 'obs' })
   | (LiveSplitAction & { service: 'livesplit' })
   | (DiscordAction & { service: 'discord' })
+  | { service: 'prelive'; type: 'mark_moment' }
 
 export interface BoardProfile {
   id: string

@@ -156,6 +156,8 @@ export default function DockMode() {
       if (type === 'skip') return 'Skip'
       if (type === 'undo') return 'Undo'
       return type
+    } else if (action.service === 'prelive') {
+      return 'Mark'
     } else {
       const type = action.type as string
       if (type === 'toggle_mute') {

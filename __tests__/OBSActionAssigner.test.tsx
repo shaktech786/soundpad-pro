@@ -20,6 +20,7 @@ const baseProps = {
   obsConnected: true,
   liveSplitConnected: true,
   discordConnected: true,
+  preliveConnected: true,
 }
 
 describe('OBSActionAssigner', () => {
@@ -130,5 +131,37 @@ describe('OBSActionAssigner', () => {
     fireEvent.click(screen.getByText('Assign Action'))
 
     expect(onAssign).toHaveBeenCalledWith({ type: 'push_to_talk', service: 'discord' })
+  })
+  test('shows Prelive disconnected state', () => {
+    render(<OBSActionAssigner {...baseProps} preliveConnected={false} />)
+    expect(screen.getByText(/Prelive.*Disconnected/i)).toBeInTheDocument()
+  })
+
+  test('Prelive tab lists the Mark moment action', () => {
+    render(<OBSActionAssigner {...baseProps} />)
+    fireEvent.click(screen.getByText(/🎥 Prelive/))
+
+    expect(screen.getByText(/Mark moment/)).toBeInTheDocument()
+  })
+
+  test('assigns the Mark moment action with the prelive service tag and no params', () => {
+    const onAssign = vi.fn()
+    render(<OBSActionAssigner {...baseProps} onAssign={onAssign} />)
+
+    fireEvent.click(screen.getByText(/🎥 Prelive/))
+    fireEvent.click(screen.getByText(/Mark moment/))
+    fireEvent.click(screen.getByText('Assign Action'))
+
+    expect(onAssign).toHaveBeenCalledWith({ type: 'mark_moment', service: 'prelive' })
+  })
+
+  test('shows Prelive dot indicator when currentAction is a Prelive action', () => {
+    render(
+      <OBSActionAssigner
+        {...baseProps}
+        currentAction={{ type: 'mark_moment', service: 'prelive' }}
+      />
+    )
+    expect(screen.getByLabelText('Prelive action assigned')).toBeInTheDocument()
   })
 })

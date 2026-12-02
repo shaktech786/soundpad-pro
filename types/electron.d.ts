@@ -127,6 +127,7 @@ interface ElectronAPI {
   preliveSetApiKey: (apiKey: string) => Promise<PreliveStatus>
   preliveGetStatus: () => Promise<PreliveStatus>
   preliveDisconnect: () => Promise<PreliveStatus>
+  preliveMarkMoment: () => Promise<{ ok: boolean; message: string }>
   preliveOpenApiKeysPage: () => Promise<{ success: boolean }>
   onPreliveStatusChanged: (callback: (status: PreliveStatus) => void) => (() => void)
 

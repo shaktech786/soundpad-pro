@@ -267,9 +267,11 @@ const PadButton = memo(({
             ? 'bg-gradient-to-br from-indigo-500 to-purple-500'
             : obsAction?.service === 'livesplit'
               ? 'bg-gradient-to-br from-green-500 to-blue-500'
-              : 'bg-gradient-to-br from-purple-500 to-pink-500'
+              : obsAction?.service === 'prelive'
+                ? 'bg-gradient-to-br from-emerald-500 to-teal-500'
+                : 'bg-gradient-to-br from-purple-500 to-pink-500'
         }`}>
-          <span className="text-xs">{obsAction?.service === 'discord' ? '🎙️' : obsAction?.service === 'livesplit' ? '🏁' : '🎬'}</span>
+          <span className="text-xs">{obsAction?.service === 'discord' ? '🎙️' : obsAction?.service === 'livesplit' ? '🏁' : obsAction?.service === 'prelive' ? '📍' : '🎬'}</span>
         </div>
       )}
       {isDrumPad && (

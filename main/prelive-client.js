@@ -29,6 +29,7 @@ const EventEmitter = require('events');
 const API_KEY_STORE_KEY = 'prelive-api-key';
 
 const HISTORY_URL = 'https://prelive.ai/api/v1/games/history';
+const MARK_URL = 'https://prelive.ai/api/v1/streams/mark';
 
 // A short initial fetch shortly after startup (never blocks launch), then a slow
 // periodic refresh — streamed-game history changes rarely, so there's no need to
@@ -43,6 +44,8 @@ const DEFAULT_FETCH_INTERVAL_MS = 45 * 60 * 1000; // 45 min
 const DEFAULT_RETRY_INTERVAL_MS = 5 * 60 * 1000; // 5 min
 
 const REQUEST_TIMEOUT_MS = 15000;
+
+const MARK_UNREACHABLE = 'Could not reach Prelive.';
 
 // Extract the game-name array from the response envelope, defensively supporting
 // a couple of shapes so a minor API change doesn't silently zero out detection:
@@ -113,7 +116,9 @@ class PreliveClient extends EventEmitter {
   constructor({
     store,
     httpGetJson,
+    httpPostJson,
     historyUrl = HISTORY_URL,
+    markUrl = MARK_URL,
     initialDelayMs = DEFAULT_INITIAL_DELAY_MS,
     fetchIntervalMs = DEFAULT_FETCH_INTERVAL_MS,
     retryIntervalMs = DEFAULT_RETRY_INTERVAL_MS,
@@ -122,6 +127,7 @@ class PreliveClient extends EventEmitter {
     super();
     this.store = store || null;
     this._historyUrl = historyUrl;
+    this._markUrl = markUrl;
     this._initialDelayMs = initialDelayMs;
     this._fetchIntervalMs = fetchIntervalMs;
     this._retryIntervalMs = retryIntervalMs;
@@ -129,6 +135,7 @@ class PreliveClient extends EventEmitter {
     // Injectable low-level GET (url, headers) -> Promise<parsed JSON>. Defaults to
     // the built-in https implementation; tests pass a fake to avoid the network.
     this._httpGetJson = httpGetJson || this._httpsGetJson.bind(this);
+    this._httpPostJson = httpPostJson || this._httpsPostJson.bind(this);
 
     this._tier = []; // cached classifier tier from the last successful fetch
     this._connected = false;
@@ -316,16 +323,66 @@ class PreliveClient extends EventEmitter {
     return `Could not reach prelive (${msg})`;
   }
 
+  // --- mark moment --------------------------------------------------------
+
+  /**
+   * Mark the current moment of the user's live stream (needs a key with the
+   * `moments:write` scope). Never throws and never touches the games-history
+   * connection status, so a key without that scope doesn't read as disconnected.
+   */
+  async markMoment(label) {
+    const key = this._getApiKey();
+    if (!key) return { ok: false, message: 'Connect Prelive in Settings first.' };
+
+    const body = typeof label === 'string' && label.trim() ? { label: label.trim() } : undefined;
+    try {
+      const parsed = await this._httpPostJson(
+        this._markUrl,
+        { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+        body,
+      );
+      const data = parsed && parsed.data;
+      if (data && typeof data.message === 'string') {
+        return { ok: data.marked === true, message: data.message };
+      }
+      return { ok: false, message: MARK_UNREACHABLE };
+    } catch (err) {
+      const statusCode = err && typeof err.statusCode === 'number' ? err.statusCode : null;
+      if (statusCode === 401 || statusCode === 403) {
+        return {
+          ok: false,
+          message:
+            'This key cannot mark moments. Create a Prelive key with the "moments:write" scope and reconnect.',
+        };
+      }
+      return { ok: false, message: MARK_UNREACHABLE };
+    }
+  }
+
   // --- built-in https transport ------------------------------------------
 
   /** Default transport: HTTPS GET returning parsed JSON. Rejects with an Error
    * whose `.statusCode` is set for non-2xx responses so auth failures are
    * distinguishable from network failures. */
   _httpsGetJson(url, headers) {
+    return this._httpsRequestJson('GET', url, headers);
+  }
+
+  /** Default transport: HTTPS POST with an optional JSON body, same contract as
+   * the GET above. */
+  _httpsPostJson(url, headers, body) {
+    return this._httpsRequestJson('POST', url, headers, body);
+  }
+
+  _httpsRequestJson(method, url, headers, body) {
+    const payload = body === undefined ? null : JSON.stringify(body);
+    const reqHeaders = payload
+      ? { ...headers, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }
+      : headers;
     return new Promise((resolve, reject) => {
       const req = https.request(
         url,
-        { method: 'GET', headers, timeout: REQUEST_TIMEOUT_MS },
+        { method, headers: reqHeaders, timeout: REQUEST_TIMEOUT_MS },
         (res) => {
           let data = '';
           res.on('data', (chunk) => {
@@ -351,9 +408,9 @@ class PreliveClient extends EventEmitter {
       req.on('timeout', () => {
         req.destroy(new Error('prelive request timed out'));
       });
-      req.end();
+      req.end(payload || undefined);
     });
   }
 }
 
-module.exports = { PreliveClient, extractGames, buildTier, API_KEY_STORE_KEY, HISTORY_URL };
+module.exports = { PreliveClient, extractGames, buildTier, API_KEY_STORE_KEY, HISTORY_URL, MARK_URL };

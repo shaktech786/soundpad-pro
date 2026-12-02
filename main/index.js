@@ -1117,6 +1117,12 @@ ipcMain.handle('prelive:get-status', async () => {
   return preliveClient.getStatus();
 });
 
+// Mark the current moment of the live stream; resolves to { ok, message } and
+// never rejects, so the renderer can show the line as-is.
+ipcMain.handle('prelive:mark-moment', async () => {
+  return preliveClient.markMoment();
+});
+
 // Clear the stored key and cached tier; detection falls back to local + curated.
 ipcMain.handle('prelive:disconnect', async () => {
   return preliveClient.disconnect();
