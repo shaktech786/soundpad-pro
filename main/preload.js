@@ -176,6 +176,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   obsWatchdogReportStream: (streaming) => ipcRenderer.send('obs-watchdog:stream-state', streaming),
   obsWatchdogGetSettings: () => ipcRenderer.invoke('obs-watchdog:get-settings'),
   obsWatchdogSetEnabled: (enabled) => ipcRenderer.invoke('obs-watchdog:set-enabled', enabled),
+  obsCrashesList: () => ipcRenderer.invoke('obs-crashes:list'),
+  obsCrashesOpen: (crashFile) => ipcRenderer.invoke('obs-crashes:open', crashFile),
+
+  // Warnings about stream problems
+  streamWarningsReport: (problem) => ipcRenderer.send('stream-warnings:report', problem),
+  streamWarningsGetSettings: () => ipcRenderer.invoke('stream-warnings:get-settings'),
+  streamWarningsSetEnabled: (enabled) => ipcRenderer.invoke('stream-warnings:set-enabled', enabled),
 
   // Auto-updater (silent background download, user-gated install)
   getUpdateStatus: () => ipcRenderer.invoke('app:get-update-status'),

@@ -19,6 +19,14 @@ interface ObsSetupVersionInfo {
   fetchedAt: string
 }
 
+interface RecentCrash {
+  at: number
+  crashFile: string | null
+  title: string | null
+  advice: string | null
+  repeat: string | null
+}
+
 export const OBSSettings: React.FC<OBSSettingsProps> = ({ onClose }) => {
   const { connected, connecting, error, obsState, connect, disconnect } = useOBS()
   const { theme } = useTheme()
@@ -50,6 +58,24 @@ export const OBSSettings: React.FC<OBSSettingsProps> = ({ onClose }) => {
   const handleReopenAfterCrash = async (enabled: boolean) => {
     setReopenAfterCrash(enabled)
     await (window as any).electronAPI.obsWatchdogSetEnabled(enabled)
+  }
+
+  const [streamWarnings, setStreamWarnings] = useState<boolean | null>(null)
+  const [crashes, setCrashes] = useState<RecentCrash[]>([])
+
+  useEffect(() => {
+    const load = async () => {
+      const api = (window as any).electronAPI
+      const settings = await api?.streamWarningsGetSettings?.()
+      if (settings) setStreamWarnings(settings.enabled)
+      setCrashes((await api?.obsCrashesList?.()) || [])
+    }
+    load()
+  }, [])
+
+  const handleStreamWarnings = async (enabled: boolean) => {
+    setStreamWarnings(enabled)
+    await (window as any).electronAPI.streamWarningsSetEnabled(enabled)
   }
 
   useEffect(() => {
@@ -187,6 +213,59 @@ export const OBSSettings: React.FC<OBSSettingsProps> = ({ onClose }) => {
             </span>
           </span>
         </label>
+      )}
+
+      {streamWarnings !== null && (
+        <label className={`mb-6 flex items-start gap-3 p-4 rounded-lg cursor-pointer ${cardClass}`}>
+          <input
+            type="checkbox"
+            checked={streamWarnings}
+            onChange={(e) => handleStreamWarnings(e.target.checked)}
+            aria-describedby="stream-warnings-note"
+            aria-labelledby="stream-warnings-label"
+            className="mt-1 h-4 w-4 accent-purple-600"
+          />
+          <span>
+            <span id="stream-warnings-label" className={`block font-bold ${headingClass}`}>
+              Warn me about stream problems
+            </span>
+            <span id="stream-warnings-note" className={`block text-sm ${labelClass}`}>
+              A notification for low PC memory, encoding or upload trouble, or a silent mic.
+            </span>
+          </span>
+        </label>
+      )}
+
+      {crashes.length > 0 && (
+        <section aria-labelledby="recent-crashes-heading" className={`mb-6 p-4 rounded-lg ${cardClass}`}>
+          <h3 id="recent-crashes-heading" className={`font-bold mb-2 ${headingClass}`}>Recent crashes</h3>
+          <ul className="space-y-3">
+            {crashes.map((crash) => (
+              <li key={crash.at} className="flex items-start justify-between gap-4">
+                <div className={`text-sm ${labelClass}`}>
+                  <div className={`font-medium ${headingClass}`}>
+                    {new Date(crash.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+                  </div>
+                  {crash.title && <div>{crash.title}</div>}
+                  {crash.repeat && <div>{crash.repeat}</div>}
+                  {crash.advice && <div>{crash.advice}</div>}
+                </div>
+                {crash.crashFile && (
+                  <button
+                    onClick={() => (window as any).electronAPI.obsCrashesOpen(crash.crashFile)}
+                    className={`px-3 py-1 rounded-lg text-sm whitespace-nowrap ${
+                      theme === 'light'
+                        ? 'bg-gray-200 hover:bg-gray-300 text-gray-700'
+                        : 'bg-gray-700 hover:bg-gray-600 text-white'
+                    }`}
+                  >
+                    Open crash file
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {/* Connection Status */}

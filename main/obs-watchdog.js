@@ -4,6 +4,7 @@
 const path = require('path');
 const nodeFs = require('fs');
 const childProcess = require('child_process');
+const { parseCrashReport, sameCrashNote } = require('./obs-crash-report');
 
 const POLL_MS = 3000;
 // With no OBS to watch, finding one costs a PowerShell start; a known pid is
@@ -20,6 +21,9 @@ const STALE_SIGHTING_MS = 60000;
 const RUN_FILE_SLACK_MS = 5000;
 const RUN_FILE_WINDOW_MS = 5 * 60 * 1000;
 const MAX_RECORDS = 20;
+const RECENT_CRASHES = 5;
+// The encoder errors that matter are the last thing a crashed run logged.
+const LOG_TAIL_CHARS = 60000;
 
 const ENABLED_KEY = 'obs-watchdog-enabled';
 const RECORDS_KEY = 'obs-watchdog-crashes';
@@ -104,6 +108,7 @@ class ObsWatchdog {
     configDir,
     showCountdown,
     notify,
+    explain = parseCrashReport,
     listProcesses = listObsProcesses,
     isAlive = isProcessAlive,
     fs = nodeFs,
@@ -119,7 +124,7 @@ class ObsWatchdog {
     logger = console,
   }) {
     Object.assign(this, {
-      store, configDir, showCountdown, notify, listProcesses, isAlive, fs, spawn, now, timers, platform, logger,
+      store, configDir, showCountdown, notify, explain, listProcesses, isAlive, fs, spawn, now, timers, platform, logger,
     });
     this._timer = null;
     this._busy = false;
@@ -148,6 +153,33 @@ class ObsWatchdog {
 
   getCrashRecords() {
     return this.store.get(RECORDS_KEY) || [];
+  }
+
+  /** A pid, null when OBS is not running, undefined when nothing is watching. */
+  runningPid() {
+    if (!this._timer) return undefined;
+    return this._run && this.isAlive(this._run.pid) ? this._run.pid : null;
+  }
+
+  /** Newest first, each with its explanation when the crash file can be read. */
+  getRecentCrashes() {
+    const records = this.getCrashRecords().map((record) => {
+      const explanation = record.explanation || this._explain(record.crashFile);
+      return explanation ? { ...record, explanation } : record;
+    });
+    return [...records].sort((a, b) => b.at - a.at).slice(0, RECENT_CRASHES).map((record) => ({
+      at: record.at,
+      crashFile: record.crashFile,
+      title: record.explanation ? record.explanation.title : null,
+      advice: record.explanation ? record.explanation.advice : null,
+      repeat: sameCrashNote(record, records),
+    }));
+  }
+
+  /** Only a crash file this watchdog recorded can be opened. */
+  crashFilePath(name) {
+    if (!name || !this.getCrashRecords().some((record) => record.crashFile === name)) return null;
+    return path.join(this.configDir, 'crashes', name);
   }
 
   /** OBS WebSocket's view of the stream, pushed up by the renderer. */
@@ -251,6 +283,32 @@ class ObsWatchdog {
       .sort((a, b) => b.time - a.time)[0] || null;
   }
 
+  _explain(crashFile) {
+    if (!crashFile) return null;
+    try {
+      const read = (dir, file) => String(this.fs.readFileSync(path.join(this.configDir, dir, file), 'utf8'));
+      return this.explain(read('crashes', crashFile), this._logTailBefore(fileNameTime(crashFile), read));
+    } catch (err) {
+      this.logger.error('[ObsWatchdog] could not explain the crash:', err.message);
+      return null;
+    }
+  }
+
+  _logTailBefore(time, read) {
+    try {
+      const log = this._list('logs')
+        .map((file) => ({ file, time: fileNameTime(file) }))
+        .filter((entry) => entry.time !== null && entry.time <= time)
+        .sort((a, b) => b.time - a.time)[0];
+      if (!log) return '';
+      const text = read('logs', log.file);
+      // A log that closed cleanly belongs to an earlier run, not the crashed one.
+      return text.includes('Number of memory leaks') ? '' : text.slice(-LOG_TAIL_CHARS);
+    } catch {
+      return '';
+    }
+  }
+
   _sentinels() {
     const found = [];
     for (const name of this._list('.sentinel')) {
@@ -300,10 +358,16 @@ class ObsWatchdog {
       action: 'none',
       result: null,
     };
+    const explanation = this._explain(record.crashFile);
+    if (explanation) record.explanation = explanation;
+    const note = explanation
+      ? [explanation.title, sameCrashNote(record, this.getCrashRecords())].filter(Boolean).join(' ')
+      : '';
     const skip = (result, message) => {
       record.result = result;
       this._saveRecord(record);
-      if (message) this.notify(message);
+      if (note) this.notify(`${message || 'OBS crashed.'} ${note}`);
+      else if (message) this.notify(message);
     };
 
     if (!streaming) return skip('not-streaming');
@@ -316,10 +380,10 @@ class ObsWatchdog {
       .filter((r) => r.action === 'relaunched' && this.now() - r.at < RELAUNCH_WINDOW_MS);
     if (recent.length >= MAX_RELAUNCHES) return skip('limit', MESSAGES.limit);
 
-    this._startCountdown(record, run.path, sentinels.filter((s) => s.time <= goneAt));
+    this._startCountdown(record, run.path, sentinels.filter((s) => s.time <= goneAt), note);
   }
 
-  _startCountdown(record, obsPath, sentinels) {
+  _startCountdown(record, obsPath, sentinels, note) {
     const countdown = { record, obsPath, sentinels, timer: null, prompt: null, firing: false };
     this._countdown = countdown;
     countdown.timer = this.timers.setTimeout(() => this._relaunch(countdown), COUNTDOWN_SECONDS * 1000);
@@ -328,7 +392,7 @@ class ObsWatchdog {
         if (this._countdown === countdown) this.cancel();
       },
       onNow: () => this._relaunch(countdown),
-    });
+    }, note);
   }
 
   _closeCountdown(countdown) {

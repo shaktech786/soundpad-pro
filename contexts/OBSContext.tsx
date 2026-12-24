@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react'
 import OBSWebSocket from 'obs-websocket-js'
+import { createStreamHealthWatcher } from '../utils/streamHealth'
 
 export interface OBSConnectionConfig {
   address: string
@@ -75,9 +76,12 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
   const isConnectingRef = useRef(false)
   const connectedRef = useRef(false)
   const addressRef = useRef('')
+  const healthRef = useRef<ReturnType<typeof createStreamHealthWatcher> | null>(null)
 
   // The crash watchdog reopens the OBS on this PC, so a remote OBS says nothing about it.
   const reportStream = (streaming: boolean) => {
+    if (streaming) healthRef.current?.start()
+    else healthRef.current?.stop()
     if (!['localhost', '127.0.0.1', '::1'].includes(addressRef.current.trim().toLowerCase())) return
     ;(window as any).electronAPI?.obsWatchdogReportStream?.(streaming)
   }
@@ -92,6 +96,15 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
 
     // Set up event listeners
     const obs = obsRef.current
+
+    const health = createStreamHealthWatcher({
+      obs,
+      isEnabled: async () =>
+        Boolean((await (window as any).electronAPI?.streamWarningsGetSettings?.())?.enabled),
+      warn: (problem) => (window as any).electronAPI?.streamWarningsReport?.(problem),
+    })
+    healthRef.current = health
+    obs.on('InputVolumeMeters', (data) => health.meters(data))
 
     obs.on('ConnectionOpened', () => {
       console.log('🟢 OBS WebSocket connection opened')
@@ -116,6 +129,7 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
 
     obs.on('ConnectionClosed', () => {
       console.log('🔴 OBS WebSocket connection closed')
+      health.stop()
       setConnected(false)
       setConnecting(false)
       isConnectingRef.current = false
@@ -160,6 +174,7 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
 
     // Cleanup on unmount
     return () => {
+      health.stop()
       if (obsRef.current) {
         console.log('🧹 Cleaning up OBS connection')
         obsRef.current.disconnect().catch(() => {})

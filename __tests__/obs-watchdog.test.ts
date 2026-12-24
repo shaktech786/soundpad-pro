@@ -518,3 +518,104 @@ test('the countdown window stays on top without taking focus', () => {
   prompt.close()
   expect(calls).toContainEqual(['destroy'])
 })
+
+describe('explaining the crash', () => {
+  const realCrash = (date: string) => requireCjs('fs').readFileSync(
+    path.resolve(__dirname, 'fixtures', 'obs-crashes', `${date}.txt`), 'utf8')
+  const AUDIO = 'It looks like an audio capture source (mic, desktop or app audio) caused it.'
+
+  /** OBS dies and leaves this crash file. */
+  function dieWith(w: ReturnType<typeof world>, date = '2026-12-23') {
+    w.die({ crashFile: false })
+    w.put('crashes', `Crash ${fileName(Date.now())}`, realCrash(date))
+  }
+
+  test('goes into the record and the countdown, and still relaunches', async () => {
+    const w = await streaming()
+    const shown: unknown[] = []
+    const show = w.watchdog.showCountdown
+    w.watchdog.showCountdown = (seconds: number, actions: never, note: string) => {
+      shown.push(note)
+      return show(seconds, actions)
+    }
+    dieWith(w)
+    await run(15_000)
+    expect(shown).toEqual([AUDIO])
+    expect(w.records()[0].explanation.kind).toBe('audio-source')
+    expect(w.spawn).toHaveBeenCalledTimes(1)
+  })
+
+  test('is notified when nothing is relaunched', async () => {
+    const w = await streaming()
+    w.watchdog.reportStreaming(false)
+    dieWith(w)
+    await run(3000)
+    expect(w.notify).toHaveBeenCalledExactlyOnceWith(`OBS crashed. ${AUDIO}`)
+    expect(w.spawn).not.toHaveBeenCalled()
+  })
+
+  test('says when it is the same crash as before', async () => {
+    const w = await streaming()
+    w.watchdog.reportStreaming(false)
+    w.store.set('obs-watchdog-crashes', [{
+      at: new Date(2026, 11, 16, 21, 33).getTime(),
+      crashFile: 'Crash 2026-12-16 21-33-23.txt',
+      explanation: { signature: 'memory' },
+    }])
+    dieWith(w, '2026-11-16')
+    await run(3000)
+    expect(w.notify).toHaveBeenLastCalledWith(
+      'OBS crashed. Windows most likely ran out of memory. This is the same crash as on 16 Dec.')
+  })
+
+  test('reads the memory error from the crashed run log, not from one that closed cleanly', async () => {
+    const amf = '21:33:07.412: amf_encode_tex: QueryOutput failed: AMF_OUT_OF_MEMORY'
+    const w = await streaming()
+    w.setLog(w.startedAt, log(START, [amf]))
+    dieWith(w)
+    await run(3000)
+    w.watchdog.cancel()
+    expect(w.records()[0].explanation.kind).toBe('memory')
+
+    w.setLog(w.startedAt, log(START, [amf], QUIT))
+    w.store.set('obs-watchdog-crashes', [{ at: 1, crashFile: w.records()[0].crashFile }])
+    expect(w.watchdog.getRecentCrashes()[0].title).toBe(AUDIO)
+  })
+
+  test('a parser that throws changes nothing about the relaunch', async () => {
+    const w = await streaming()
+    w.watchdog.explain = () => { throw new Error('bad parser') }
+    dieWith(w)
+    await run(15_000)
+    expect(w.spawn).toHaveBeenCalledTimes(1)
+    expect(w.records()[0]).not.toHaveProperty('explanation')
+  })
+
+  test('lists recorded crashes newest first and opens only their files', async () => {
+    const w = world()
+    const name = 'Crash 2026-12-23 22-08-22.txt'
+    w.put('crashes', name, realCrash('2026-12-23'))
+    w.store.set('obs-watchdog-crashes', [
+      { at: 1000, crashFile: null },
+      { at: 2000, crashFile: name },
+    ])
+    expect(w.watchdog.getRecentCrashes()).toEqual([
+      { at: 2000, crashFile: name, title: AUDIO, advice: expect.any(String), repeat: null },
+      { at: 1000, crashFile: null, title: null, advice: null, repeat: null },
+    ])
+    expect(w.watchdog.crashFilePath(name)).toBe(path.join(CONFIG, 'crashes', name))
+    expect(w.watchdog.crashFilePath('..\\..\\secrets.txt')).toBeNull()
+    expect(w.watchdog.crashFilePath(null)).toBeNull()
+  })
+
+  test('tells the memory monitor which OBS is running', async () => {
+    const w = world()
+    expect(w.watchdog.runningPid()).toBeUndefined()
+    w.watchdog.start()
+    await run(100)
+    expect(w.watchdog.runningPid()).toBeNull()
+    w.openObs()
+    await run(16_000)
+    expect(w.watchdog.runningPid()).toBe(101)
+  })
+})
