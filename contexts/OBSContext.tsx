@@ -74,6 +74,13 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
   const savedConfigRef = useRef<OBSConnectionConfig | null>(null)
   const isConnectingRef = useRef(false)
   const connectedRef = useRef(false)
+  const addressRef = useRef('')
+
+  // The crash watchdog reopens the OBS on this PC, so a remote OBS says nothing about it.
+  const reportStream = (streaming: boolean) => {
+    if (!['localhost', '127.0.0.1', '::1'].includes(addressRef.current.trim().toLowerCase())) return
+    ;(window as any).electronAPI?.obsWatchdogReportStream?.(streaming)
+  }
 
   // Initialize OBS WebSocket client ONCE
   useEffect(() => {
@@ -132,6 +139,8 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
     obs.on('StreamStateChanged', (data: any) => {
       console.log('🔴 Stream state changed:', data.outputActive)
       setOBSState(prev => ({ ...prev, streaming: data.outputActive }))
+      // OBS calls a reconnecting stream inactive, but the streamer is still live.
+      reportStream(data.outputActive || data.outputState === 'OBS_WEBSOCKET_OUTPUT_RECONNECTING')
     })
 
     obs.on('RecordStateChanged', (data: any) => {
@@ -171,6 +180,8 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
     try {
       const url = `ws://${config.address}:${config.port}`
       console.log('🔌 Connecting to OBS at:', url)
+
+      addressRef.current = config.address
 
       // Stop any running reconnect loop — manual connect takes over
       if (reconnectIntervalRef.current) {
@@ -240,6 +251,7 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
     try {
       const url = `ws://${config.address}:${config.port}`
       console.log('🔄 Auto-reconnecting to OBS at:', url)
+      addressRef.current = config.address
       await obsRef.current.connect(url, config.password)
       // Success handled by 'Identified' event
     } catch {
@@ -295,6 +307,7 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
       isConnectingRef.current = true
       try {
         const url = `ws://${config.address}:${config.port}`
+        addressRef.current = config.address
         await obsRef.current.connect(url, config.password)
         // Success handled by 'Identified' event
       } catch {
@@ -329,7 +342,10 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
         sceneList,
         inputList
       ] = await Promise.all([
-        obsRef.current.call('GetStreamStatus').catch(() => ({ outputActive: false })),
+        obsRef.current.call('GetStreamStatus').then((status: any) => {
+          reportStream(Boolean(status.outputActive))
+          return status
+        }).catch(() => ({ outputActive: false })),
         obsRef.current.call('GetRecordStatus').catch(() => ({ outputActive: false })),
         obsRef.current.call('GetReplayBufferStatus').catch(() => ({ outputActive: false })),
         obsRef.current.call('GetCurrentProgramScene').catch(() => ({ currentProgramSceneName: null })),

@@ -36,6 +36,22 @@ export const OBSSettings: React.FC<OBSSettingsProps> = ({ onClose }) => {
   const [obsSetupRunning, setObsSetupRunning] = useState(false)
   const [obsSetupError, setObsSetupError] = useState<string | null>(null)
 
+  // null until the main process says the crash watchdog exists on this platform.
+  const [reopenAfterCrash, setReopenAfterCrash] = useState<boolean | null>(null)
+
+  useEffect(() => {
+    const loadWatchdog = async () => {
+      const settings = await (window as any).electronAPI?.obsWatchdogGetSettings?.()
+      if (settings?.supported) setReopenAfterCrash(settings.enabled)
+    }
+    loadWatchdog()
+  }, [])
+
+  const handleReopenAfterCrash = async (enabled: boolean) => {
+    setReopenAfterCrash(enabled)
+    await (window as any).electronAPI.obsWatchdogSetEnabled(enabled)
+  }
+
   useEffect(() => {
     const loadObsSetupVersion = async () => {
       if (typeof window === 'undefined' || !(window as any).electronAPI?.obsSetupGetVersionInfo) return
@@ -151,6 +167,27 @@ export const OBSSettings: React.FC<OBSSettingsProps> = ({ onClose }) => {
           </button>
         </div>
       </div>
+
+      {reopenAfterCrash !== null && (
+        <label className={`mb-6 flex items-start gap-3 p-4 rounded-lg cursor-pointer ${cardClass}`}>
+          <input
+            type="checkbox"
+            checked={reopenAfterCrash}
+            onChange={(e) => handleReopenAfterCrash(e.target.checked)}
+            aria-describedby="obs-watchdog-note"
+            aria-labelledby="obs-watchdog-label"
+            className="mt-1 h-4 w-4 accent-purple-600"
+          />
+          <span>
+            <span id="obs-watchdog-label" className={`block font-bold ${headingClass}`}>
+              Reopen OBS and resume my stream after a crash
+            </span>
+            <span id="obs-watchdog-note" className={`block text-sm ${labelClass}`}>
+              Your camera and microphone go live again. You get 10 seconds to cancel.
+            </span>
+          </span>
+        </label>
+      )}
 
       {/* Connection Status */}
       <div className="mb-6">

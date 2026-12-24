@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, desktopCapturer, globalShortcut, dialog, session, powerSaveBlocker, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, globalShortcut, dialog, session, powerSaveBlocker, shell, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs').promises;
 const { spawn } = require('child_process');
@@ -31,6 +31,8 @@ const {
   MAX_DIRECTORY_ENTRIES: AUDIO_MAX_DIRECTORY_ENTRIES,
 } = require('../config/audio-file-contract');
 const audioFileGuard = require('./audio-file-guard');
+const { ObsWatchdog } = require('./obs-watchdog');
+const { showCountdownWindow } = require('./obs-watchdog-prompt');
 
 // PRE-385 (rename to Prelive Deck): pin userData to the pre-rename path BEFORE
 // anything below reads or writes it — the Store constructed a few lines down,
@@ -174,6 +176,21 @@ preliveClient.on('status', (status) => {
 const autoUpdaterManager = new AutoUpdaterManager({
   getMainWindow: () => mainWindow,
 });
+
+// Reopens OBS after a crash mid-stream (see main/obs-watchdog.js).
+const obsWatchdog = new ObsWatchdog({
+  store,
+  configDir: path.join(app.getPath('appData'), 'obs-studio'),
+  showCountdown: (seconds, actions) => {
+    notifyObsWatchdog(`OBS crashed. Reopening and going live again in ${seconds} s.`);
+    return showCountdownWindow(BrowserWindow, seconds, actions);
+  },
+  notify: notifyObsWatchdog,
+});
+
+function notifyObsWatchdog(body) {
+  if (Notification.isSupported()) new Notification({ title: 'Prelive Deck', body }).show();
+}
 
 // HID stop button — dead-simple raw-byte pattern matching.
 // `hidStopSnapshot` is the 8-byte HID report taken when the user assigned
@@ -341,6 +358,8 @@ function createWindow() {
       clearTimeout(saveWindowBoundsTimeout);
     }
     mainWindow = null;
+    // Closing Deck must not be held open by, or leave behind, a countdown.
+    obsWatchdog.stop();
   });
 }
 
@@ -363,6 +382,10 @@ app.whenReady().then(() => {
   });
 
   createWindow();
+
+  // Windows only shows notifications for a process that names its app id.
+  if (process.platform === 'win32') app.setAppUserModelId('com.soundpadpro.app');
+  obsWatchdog.start();
 
   gameDetector = new GameDetector({
     intervalMs: 3000,
@@ -475,6 +498,7 @@ app.on('window-all-closed', () => {
   // Stop the update check timers (a downloaded update still installs on quit
   // via autoInstallOnAppQuit — this only clears the polling intervals).
   autoUpdaterManager.stop();
+  obsWatchdog.stop();
   // HID gamepad is local to app.whenReady — no explicit cleanup needed (GC handles it)
   // Discord RPC cleanup
   discordRpc.disconnect();
@@ -696,6 +720,12 @@ ipcMain.handle('store:clear', () => {
   store.clear();
   return true;
 });
+
+ipcMain.on('obs-watchdog:stream-state', (event, streaming) => {
+  obsWatchdog.reportStreaming(streaming === true);
+});
+ipcMain.handle('obs-watchdog:get-settings', () => obsWatchdog.getSettings());
+ipcMain.handle('obs-watchdog:set-enabled', (event, enabled) => obsWatchdog.setEnabled(enabled));
 
 // HID stop button registration
 ipcMain.handle('arm-hid-stop-capture', () => {
