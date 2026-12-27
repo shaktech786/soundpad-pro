@@ -23,6 +23,7 @@ class AutoUpdaterManager {
   constructor({
     updater,
     getMainWindow,
+    onDownloaded = () => {},
     logger = console,
     initialDelayMs = DEFAULT_INITIAL_DELAY_MS,
     checkIntervalMs = DEFAULT_CHECK_INTERVAL_MS,
@@ -32,6 +33,7 @@ class AutoUpdaterManager {
     // the module's import path, so it can be unit-tested with a fake updater.
     this.updater = updater || require('electron-updater').autoUpdater;
     this.getMainWindow = getMainWindow;
+    this.onDownloaded = onDownloaded;
     this.logger = logger;
     this.initialDelayMs = initialDelayMs;
     this.checkIntervalMs = checkIntervalMs;
@@ -64,6 +66,7 @@ class AutoUpdaterManager {
       // would relaunch the app mid-broadcast. The renderer shows a dismissible
       // "Restart to install" control instead; the user decides when.
       this._emitStatus({ state: 'downloaded', version: info && info.version ? info.version : null, error: null });
+      this.onDownloaded(this._status.version);
     });
 
     this.updater.on('error', (err) => {

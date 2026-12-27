@@ -34,6 +34,19 @@ jobs:
       - name: Build Electron (Windows)
         run: npx electron-builder --win --config .electron-builder.config.js --publish never
 
+      # The packaged app itself, not the source: a file missing from the package
+      # (an icon, a module) only fails here. It also covers what users see:
+      # closing the window must leave Deck running, reachable by opening it again.
+      - name: Closing the window keeps the packaged app running
+        shell: pwsh
+        timeout-minutes: 3
+        run: ./scripts/ci/packaged-close-to-tray.ps1
+
+      - name: Quit works while hidden, and hidden timers keep running
+        shell: bash
+        timeout-minutes: 2
+        run: npx electron scripts/ci/tray-smoke.js
+
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:

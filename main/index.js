@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, desktopCapturer, globalShortcut, dialog, session, powerSaveBlocker, shell, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, globalShortcut, dialog, session, powerSaveBlocker, shell, Notification, Tray, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs').promises;
 const { spawn } = require('child_process');
@@ -20,6 +20,7 @@ const { PreliveClient } = require('./prelive-client');
 const { AutoUpdaterManager } = require('./auto-updater');
 const { resolveLegacyUserDataPath } = require('./user-data-path');
 const { enforceSingleInstance, focusWindow } = require('./single-instance');
+const { TrayController } = require('./tray');
 const {
   resolveObsSetupBinaryPath,
   resolveObsSetupVersionFilePath,
@@ -45,14 +46,16 @@ app.setPath('userData', resolveLegacyUserDataPath(app.getPath('appData')));
 
 // Must sit after the userData pin (the lock is keyed on that directory) and
 // before anything below opens settings, the controller or a port.
-const isFirstInstance = enforceSingleInstance(app, () => {
-  if (!focusWindow(mainWindow) && app.isReady()) {
-    createWindow();
-  }
-});
+const isFirstInstance = enforceSingleInstance(app, openWindow);
 if (!isFirstInstance) {
   app.quit();
   return;
+}
+
+function openWindow() {
+  if (!focusWindow(mainWindow) && app.isReady()) {
+    createWindow();
+  }
 }
 
 let gp2040api = new GP2040ceApi();
@@ -176,6 +179,21 @@ preliveClient.on('status', (status) => {
 // down on window-all-closed alongside the other interval-driven services.
 const autoUpdaterManager = new AutoUpdaterManager({
   getMainWindow: () => mainWindow,
+  onDownloaded: (version) => tray.updateReady(version),
+});
+
+// Closing the window keeps everything below running (see main/tray.js). The
+// icon lives in main/ because only main/** is packaged.
+const tray = new TrayController({
+  app,
+  Tray,
+  Menu,
+  store,
+  iconPath: path.join(__dirname, 'tray.ico'),
+  openWindow,
+  isWindowVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
+  installUpdate: () => autoUpdaterManager.quitAndInstall(),
+  notify: notifyObsWatchdog,
 });
 
 // Reopens OBS after a crash mid-stream (see main/obs-watchdog.js).
@@ -346,6 +364,7 @@ function createWindow() {
     }, 500);
   }
 
+  tray.attach(mainWindow);
   mainWindow.on('resize', saveWindowBounds);
   mainWindow.on('move', saveWindowBounds);
 
@@ -392,6 +411,7 @@ app.whenReady().then(() => {
     console.error('[Startup] Direct audio init error:', err.message);
   });
 
+  tray.start();
   createWindow();
 
   // Windows only shows notifications for a process that names its app id.
