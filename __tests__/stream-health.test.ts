@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
+import { EventSubscription } from 'obs-websocket-js'
 import { StreamHealth, createStreamHealthWatcher, type StreamSample } from '../utils/streamHealth'
 
 /** Feeds one sample every 10 s, with OBS's lifetime counters growing. */
@@ -134,9 +135,9 @@ describe('reading OBS', () => {
   test('subscribes to volume meters only while streaming', async () => {
     const w = await watch()
     await w.stream(20)
-    expect(w.obs.reidentify.mock.calls).toEqual([[{ eventSubscriptions: 2047 | 65536 }]])
+    expect(w.obs.reidentify.mock.calls).toEqual([[{ eventSubscriptions: EventSubscription.All | EventSubscription.InputVolumeMeters }]])
     w.watcher.stop()
-    expect(w.obs.reidentify).toHaveBeenLastCalledWith({ eventSubscriptions: 2047 })
+    expect(w.obs.reidentify).toHaveBeenLastCalledWith({ eventSubscriptions: EventSubscription.All })
     const calls = w.obs.call.mock.calls.length
     await w.stream(60)
     expect(w.obs.call).toHaveBeenCalledTimes(calls)

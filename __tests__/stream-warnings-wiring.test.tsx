@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
+import { EventSubscription } from 'obs-websocket-js'
 import { OBSProvider, useOBS } from '../contexts/OBSContext'
 import { OBSSettings } from '../components/OBSSettings'
 import { ThemeProvider } from '../contexts/ThemeContext'
@@ -69,10 +70,10 @@ test('volume meters are subscribed from stream start to stream stop, through a r
   await act(async () => {
     obs.handlers.StreamStateChanged({ outputActive: false, outputState: 'OBS_WEBSOCKET_OUTPUT_RECONNECTING' })
   })
-  expect(obs.reidentify).toEqual([2047 | 65536])
+  expect(obs.reidentify).toEqual([EventSubscription.All | EventSubscription.InputVolumeMeters])
 
   await act(async () => { obs.handlers.StreamStateChanged({ outputActive: false }) })
-  expect(obs.reidentify).toEqual([2047 | 65536, 2047])
+  expect(obs.reidentify).toEqual([EventSubscription.All | EventSubscription.InputVolumeMeters, EventSubscription.All])
 })
 
 describe('OBS settings', () => {
