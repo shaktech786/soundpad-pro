@@ -70,7 +70,7 @@ describe('low memory', () => {
     expect(w.notify).not.toHaveBeenCalled()
     await w.samples(0.86, 1)
     expect(w.notify).toHaveBeenCalledExactlyOnceWith(
-      'Your PC is low on memory (34.2 of 39.8 GB). Largest apps: Firefox 4.2 GB, Discord 1.6 GB, Java 1.2 GB.'
+      'Windows memory is 86% full (RAM plus its overflow space on disk). Largest apps: Firefox 4.2 GB, Discord 1.6 GB, Java 1.2 GB.'
       + ' Closing one lowers the risk of OBS crashing.')
   })
 
@@ -149,7 +149,7 @@ describe('low memory', () => {
 
   test('still warns when the app list cannot be read', () => {
     expect(memoryMessage({ committed: 32.9 * GB, limit: 39.8 * GB }, [])).toBe(
-      'Your PC is low on memory (32.9 of 39.8 GB). Closing an app lowers the risk of OBS crashing.')
+      'Windows memory is 83% full (RAM plus its overflow space on disk). Closing an app lowers the risk of OBS crashing.')
   })
 
   test('the Windows query is killed after 10 s and a bad answer is no answer', async () => {

@@ -79,7 +79,8 @@ function memoryMessage({ committed, limit }, apps, ownNames = []) {
     .slice(0, 3)
     .map(({ name, description, bytes }) =>
       `${description || name.charAt(0).toUpperCase() + name.slice(1)} ${(bytes / GB).toFixed(1)} GB`);
-  const used = `Your PC is low on memory (${(committed / GB).toFixed(1)} of ${(limit / GB).toFixed(1)} GB).`;
+  // The limit is RAM plus the page file, so gigabytes would read as more RAM than the PC has.
+  const used = `Windows memory is ${Math.round((committed / limit) * 100)}% full (RAM plus its overflow space on disk).`;
   if (largest.length === 0) return `${used} Closing an app lowers the risk of OBS crashing.`;
   return `${used} Largest apps: ${largest.join(', ')}. Closing one lowers the risk of OBS crashing.`;
 }
