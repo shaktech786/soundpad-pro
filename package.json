@@ -17,7 +17,10 @@
     "type-check": "tsc --noEmit",
     "postinstall": "electron-rebuild -f -o audify",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "typecheck": "npm run type-check",
+    "verify:push": "npm run typecheck",
+    "verify": "npm run verify:push && node .github/scripts/check-action-pins.mjs && npm test && npm run build"
   },
   "keywords": [
     "soundboard",
