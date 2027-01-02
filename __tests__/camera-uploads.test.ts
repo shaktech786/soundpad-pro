@@ -398,6 +398,26 @@ describe('when something fails', () => {
     expect(prelive.bodies['POST /api/v1/camera/requests/r1/complete']).toEqual({ files: names })
   })
 
+  test('files Prelive does not have are sent again, but only once', async () => {
+    const stream = now - 3 * HOUR
+    const names = recordStream(stream, 2)
+    ask('r1', stream, stream + 61_000 + 30_000)
+    prelive.fail['POST /api/v1/camera/requests/r1/complete'] = [409, 409, 409]
+    await passes()
+    expect(prelive.puts()).toEqual(names)
+
+    now += 60_000
+    await uploads.run()
+    expect(prelive.puts()).toEqual([...names, ...names])
+
+    now += 2 * 60_000
+    await uploads.run()
+    now += 4 * 60_000
+    await uploads.run()
+    expect(prelive.puts()).toHaveLength(4)
+    expect(store.data['camera-uploads'].requests.r1.closed).toBe(true)
+  })
+
   test('neither the key nor a presigned URL is logged or saved', async () => {
     const [name] = recordStream(now - 3 * HOUR, 1)
     ask('r1', now - 3 * HOUR, now - 3 * HOUR + 30_000)

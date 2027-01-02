@@ -418,7 +418,7 @@ const FILTER_PROBLEMS: Record<FilterProblem, string> = {
 
 const UPLOAD_PROBLEMS: Record<NonNullable<CameraRecordingStatus['problem']>, string> = {
   key: 'Connect Prelive in Settings.',
-  scope: 'Your Prelive key cannot send camera files. Make a new key with the camera:write scope.',
+  scope: 'Prelive refused the camera files. Your key needs the camera:write scope, and your account needs stream recording.',
   offline: 'Could not reach Prelive. Deck will try again.',
   folder: 'Deck cannot use the Prelive Camera folder in your Videos.',
 }

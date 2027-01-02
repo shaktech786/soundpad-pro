@@ -419,7 +419,13 @@ class CameraUploads extends EventEmitter {
       sent.push(file.name);
       this._updateRequest(id, { sent });
     }
-    await this.client.completeCameraRequest(id, sent, signal);
+    try {
+      await this.client.completeCameraRequest(id, sent, signal);
+    } catch (err) {
+      // Prelive does not have what was sent. Once, so a lasting refusal cannot resend for days.
+      if (err.statusCode === 409 && !request.resent) this._updateRequest(id, { sent: [], resent: true });
+      throw err;
+    }
     this._updateRequest(id, { closed: true });
   }
 
