@@ -98,6 +98,7 @@ let store: ReturnType<typeof makeStore>
 let notify: ReturnType<typeof vi.fn>
 let isObsRunning: ReturnType<typeof vi.fn>
 let free: number
+let opened: { fd: number }[]
 
 function makeUploads({ bytesPerSec = 1e9, maxTotalBytes = 60 * GB, obsCheckMs = 60_000 } = {}) {
   const client = new PreliveClient({
@@ -109,6 +110,12 @@ function makeUploads({ bytesPerSec = 1e9, maxTotalBytes = 60 * GB, obsCheckMs = 
   const files = new CameraFiles({
     folder, manifestPath: path.join(root, 'manifest.json'), now: () => now, maxTotalBytes,
   })
+  const open = files.open.bind(files)
+  files.open = async (file: any) => {
+    const handle = await open(file)
+    opened.push(handle)
+    return handle
+  }
   return new CameraUploads({
     store, client, files, notify, isObsRunning, freeBytes: async () => free, now: () => now, obsCheckMs, logger,
   })
@@ -150,6 +157,7 @@ beforeEach(async () => {
   notify = vi.fn()
   isObsRunning = vi.fn(async () => false)
   free = 500 * GB
+  opened = []
   logger.error.mockClear()
   uploads = makeUploads()
   uploads.reportObs('idle')
@@ -158,7 +166,9 @@ afterEach(async () => {
   uploads.stop()
   server.closeAllConnections()
   await new Promise((resolve) => server.close(resolve))
-  fs.rmSync(root, { recursive: true, force: true })
+  await until(() => opened.every((handle) => handle.fd === -1))
+  // Windows can hold a deleted file for a moment after its last handle closes.
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
 
 describe('answering a request', () => {

@@ -26,7 +26,7 @@ beforeEach(() => {
   fs.mkdirSync(folder)
   now = new Date(2027, 0, 20, 12, 0, 0).getTime()
 })
-afterEach(() => fs.rmSync(root, { recursive: true, force: true }))
+afterEach(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
 
 const make = (options = {}) =>
   new CameraFiles({ folder, manifestPath: path.join(root, 'manifest.json'), now: () => now, ...options })
