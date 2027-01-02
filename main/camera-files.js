@@ -46,10 +46,12 @@ class CameraFiles {
   }) {
     Object.assign(this, { folder, manifestPath, now, maxAgeMs, maxTotalBytes, settleMs });
     this._manifest = null;
+    this._missing = false;
     this._queue = Promise.resolve();
   }
 
-  /** Re-reads the folder. Rejects when it cannot be used. */
+  /** Re-reads the folder. Rejects when it cannot be used. Without `create`, a
+   * folder that is not there is simply empty. */
   scan({ create = true } = {}) {
     const result = this._queue.then(() => this._scan(create));
     this._queue = result.catch(() => {});
@@ -58,7 +60,7 @@ class CameraFiles {
 
   /** Recordings on disk, oldest first. */
   list() {
-    return this._sorted().filter((f) => !f.deletedAt);
+    return this._missing ? [] : this._sorted().filter((f) => !f.deletedAt);
   }
 
   usedBytes() {
@@ -89,28 +91,83 @@ class CameraFiles {
     throw new Error('recording changed');
   }
 
-  /** Deletes recordings that are too old, or the oldest above the size limit. */
-  async cleanup(neededRanges) {
+  /**
+   * Looks whether OBS is writing, without touching the manifest. Pass the last
+   * answer back in to learn whether a file appeared or grew since. Null when the
+   * folder could not be read, which says nothing either way.
+   */
+  async probe(before) {
+    let names;
+    try {
+      names = (await fs.readdir(this.folder)).filter((name) => FILE_NAME.test(name));
+    } catch (err) {
+      if (err.code !== 'ENOENT') return null;
+      names = [];
+    }
+    const fresh = before ? names.filter((name) => !before.names.has(name)) : names;
+    const newest = fresh.sort().pop() || before?.newest;
+    const readable = newest ? await this._sizeNow(newest) : 0;
+    if (readable === null && newest === before?.newest) return null;
+    // An unknown size must not look like growth once it can be read.
+    const size = readable ?? Infinity;
+    const grew = Boolean(before) && (newest !== before.newest || size > before.size);
+    return { names: new Set(names), newest, size, grew };
+  }
+
+  /** Windows updates a directory's sizes late while a file is being written, so
+   * this asks the file itself. */
+  async _sizeNow(name) {
+    let handle;
+    try {
+      handle = await fs.open(path.join(this.folder, name), 'r');
+      return (await handle.stat()).size;
+    } catch (err) {
+      return err.code === 'ENOENT' ? 0 : null;
+    } finally {
+      await handle?.close();
+    }
+  }
+
+  /** Finished recordings no request needs that are too old, or the oldest above
+   * the size limit. With `all`, every one of them. */
+  removable(neededRanges, { all = false } = {}) {
     let total = this.usedBytes();
-    for (const file of this.list()) {
+    return this.list().filter((file) => {
       const tooOld = this.now() - file.startedAt > this.maxAgeMs;
-      if (!tooOld && total <= this.maxTotalBytes) break;
-      if (!this.isSettled(file) || neededRanges.some((range) => overlaps(file, range))) continue;
+      if (!all && !tooOld && total <= this.maxTotalBytes) return false;
+      if (!this.isSettled(file) || neededRanges.some((range) => overlaps(file, range))) return false;
+      total -= file.size;
+      return true;
+    });
+  }
+
+  /** Deletes what `removable` lists, for as long as `allowed` says so. */
+  async cleanup(neededRanges, { all = false, allowed = () => true } = {}) {
+    let changed = false;
+    for (const file of this.removable(neededRanges, { all })) {
+      if (!allowed()) break;
       try {
         await fs.unlink(await this._ownPath(file.name));
       } catch {
         continue;
       }
-      total -= file.size;
       this._manifest[file.name].deletedAt = this.now();
+      changed = true;
     }
-    await this._save();
+    if (changed) await this._save();
   }
 
   async _scan(create) {
     if (!this._manifest) await this._load();
     if (create) await fs.mkdir(this.folder, { recursive: true });
-    await this._root();
+    try {
+      await this._root();
+      this._missing = false;
+    } catch (err) {
+      if (create || err.code !== 'ENOENT') throw err;
+      this._missing = true;
+      return;
+    }
     const now = this.now();
     const found = new Set();
     let changed = false;

@@ -55,7 +55,7 @@ beforeEach(() => {
   obs.inputs = [{ inputName: 'Webcam', inputUuid: 'u1' }]
   status = {
     enabled: false, camera: null, installed: [], folder: 'C:/v', filenameFormat: 'f', usedBytes: 1.5 * 1024 ** 3,
-    uploading: null, problem: null, lowDisk: false,
+    uploading: null, problem: null, lowDisk: false, recording: null, canDelete: true,
   }
   api = {
     storeGet: vi.fn().mockResolvedValue(null),
@@ -64,6 +64,7 @@ beforeEach(() => {
     cameraRecordingSetSettings: vi.fn(async (patch) => (status = { ...status, ...patch })),
     cameraRecordingFindEncoder: vi.fn(async () => ({ listed: true, encoder: 'obs_nvenc_h264_tex' })),
     cameraRecordingOpenPluginPage: vi.fn(),
+    cameraRecordingDeleteAll: vi.fn(async () => ({ refused: false, kept: 0 })),
     cameraRecordingReportObs: vi.fn(),
     onCameraRecordingStatusChanged: vi.fn(() => () => {}),
   }
@@ -107,9 +108,9 @@ describe('the camera recording settings', () => {
   test('the main process hears about every stream, but not one on another PC', async () => {
     await open()
     act(() => { obs.handlers.StreamStateChanged({ outputActive: false, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTING' }) })
-    expect(api.cameraRecordingReportObs).toHaveBeenLastCalledWith('live')
+    expect(api.cameraRecordingReportObs).toHaveBeenLastCalledWith('live', expect.anything())
     act(() => { obs.handlers.ConnectionClosed() })
-    expect(api.cameraRecordingReportObs).toHaveBeenLastCalledWith('offline')
+    expect(api.cameraRecordingReportObs).toHaveBeenLastCalledWith('offline', expect.anything())
   })
 
   test('an OBS on another PC is left alone', async () => {
@@ -118,7 +119,41 @@ describe('the camera recording settings', () => {
     expect(screen.getByRole('status')).toHaveTextContent('This only works with OBS on this PC.')
     expect(obs.requests).not.toContain('CreateSourceFilter')
     act(() => { obs.handlers.StreamStateChanged({ outputActive: true }) })
-    expect(api.cameraRecordingReportObs).not.toHaveBeenCalledWith('live')
+    expect(api.cameraRecordingReportObs).not.toHaveBeenCalledWith('live', expect.anything())
+  })
+})
+
+describe('the delete button', () => {
+  const button = () => screen.getByRole('button', { name: 'Delete camera recordings' })
+
+  test('asks first, also with the switch off', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await open()
+    await act(async () => { fireEvent.click(button()) })
+    expect(confirm).toHaveBeenCalledWith('Delete all camera recordings?')
+    expect(api.cameraRecordingDeleteAll).not.toHaveBeenCalled()
+
+    confirm.mockReturnValue(true)
+    await act(async () => { fireEvent.click(button()) })
+    expect(api.cameraRecordingDeleteAll).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([
+    [{ refused: false, kept: 1 }, 'Kept 1 file that is still needed.'],
+    [{ refused: false, kept: 3 }, 'Kept 3 files that are still needed.'],
+    [{ refused: true, kept: 3 }, 'Not deleted. OBS or an upload is using them.'],
+  ])('says what was kept: %j', async (result, text) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    api.cameraRecordingDeleteAll.mockResolvedValue(result)
+    await open()
+    await act(async () => { fireEvent.click(button()) })
+    expect(screen.getByText(text)).toBeInTheDocument()
+  })
+
+  test('is disabled when nothing may be deleted', async () => {
+    status.canDelete = false
+    await open()
+    expect(button()).toBeDisabled()
   })
 })
 
@@ -129,6 +164,6 @@ test('main/index.js runs the uploader, serves the preload channels and links the
   expect(index).toContain('cameraUploads.keyChanged()')
   expect(index).toContain("'https://obsproject.com/forum/resources/source-record.1285/'")
   const channels = [...source('main/preload.js').matchAll(/(?:invoke|send)\('(camera-recording:[a-z-]+)'/g)].map((m) => m[1])
-  expect(channels).toHaveLength(5)
+  expect(channels).toHaveLength(6)
   for (const channel of channels) expect(index).toMatch(new RegExp(`ipcMain\\.(on|handle)\\('${channel}'`))
 })

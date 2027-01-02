@@ -19,6 +19,13 @@ const OBS_CHECK_MS = 10_000;
 const RETRY_MS = 30_000;
 const MAX_RETRY_MS = 30 * 60_000;
 const DISK_CHECK_MS = 60_000;
+const CLEANUP_WHILE_OFF_MS = 30 * 60_000;
+
+// Checks in a row without a new or growing file that mean OBS is not recording.
+// Counted, not timed, so a PC that slept raises no alarm.
+const RECORDING_CHECK_MS = 60_000;
+const STALLED_CHECKS = 3;
+const NOT_RECORDING = 'Your camera is not being recorded. Your stream is fine.';
 
 const GB = 1024 ** 3;
 const LOW_DISK_BYTES = 10 * GB;
@@ -60,6 +67,10 @@ class CameraUploads extends EventEmitter {
     this._uploading = null;
     this._problem = null;
     this._lowDisk = false;
+    this._cleanupWhileOffAt = 0;
+    this._watch = null;
+    this._recording = null;
+    this._notifiedThisStream = false;
   }
 
   // --- settings and status --------------------------------------------------
@@ -84,21 +95,32 @@ class CameraUploads extends EventEmitter {
     if (!after.enabled) {
       this._problem = null;
       this._lowDisk = false;
+      this._expectRecording(false);
       this._pause();
     }
     this._changed();
     return this.status();
   }
 
+  /** The status after a fresh look at the folder. */
+  async refresh() {
+    if (this._obs !== 'live') await this.files.scan({ create: false }).catch((err) => this._log(err));
+    return this.status();
+  }
+
   status() {
+    const usedBytes = this.files.usedBytes();
     return {
       ...this.getSettings(),
       folder: this.files.folder.replace(/\\/g, '/'),
       filenameFormat: FILENAME_FORMAT,
-      usedBytes: this.files.usedBytes(),
+      usedBytes,
       uploading: this._uploading,
       problem: this._problem,
       lowDisk: this._lowDisk,
+      // waiting, ok or missing during a stream, else null.
+      recording: this._recording,
+      canDelete: usedBytes > 0 && !this._uploading && this._mayDelete(),
     };
   }
 
@@ -111,7 +133,8 @@ class CameraUploads extends EventEmitter {
   start() {
     if (this._timer) return;
     this._nextPassAt = this.now() + AFTER_STREAM_DELAY_MS;
-    this.files.scan({ create: false }).then(() => this._changed(), () => {});
+    this._cleanupWhileOffAt = this._nextPassAt;
+    void this.refresh().then(() => this._changed());
     this._timer = setInterval(() => this.tick(), TICK_MS);
     this._timer.unref();
   }
@@ -122,15 +145,23 @@ class CameraUploads extends EventEmitter {
     this._pause();
   }
 
-  /** What the renderer sees over OBS WebSocket: offline, unknown, idle or live. */
-  reportObs(activity) {
+  /**
+   * What the renderer sees over OBS WebSocket: offline, unknown, idle or live.
+   * `cameraExpected` is true while the stream runs steadily with Deck's filter in
+   * place, `streamOver` once OBS has said that no stream is running.
+   */
+  reportObs(activity, { streamOver = false, cameraExpected = false } = {}) {
     const before = this._obs;
     this._obs = activity;
+    if (streamOver) this._notifiedThisStream = false;
+    this._expectRecording(cameraExpected && this.getSettings().enabled);
+    if (activity === before) return;
     if (activity === 'live' || before === 'live') this._saveState({ lastLiveAt: this.now() });
     if (activity === 'live' || activity === 'unknown') this._pause();
-    if (activity === 'idle' && before !== 'idle') {
+    if (activity === 'idle') {
       this._nextPassAt = Math.min(this._nextPassAt, this.now() + AFTER_STREAM_DELAY_MS);
     }
+    this._changed();
   }
 
   /** A new API key may have the scope the last one lacked. */
@@ -140,7 +171,14 @@ class CameraUploads extends EventEmitter {
   }
 
   async tick() {
-    if (!this.getSettings().enabled) return;
+    if (!this.getSettings().enabled) {
+      if (!this._pass && this.now() >= this._cleanupWhileOffAt) {
+        this._cleanupWhileOffAt = this.now() + CLEANUP_WHILE_OFF_MS;
+        await this._exclusive(() => this._cleanupWhileOff());
+      }
+      return;
+    }
+    await this._checkRecording();
     if (this.now() - this._diskCheckedAt >= DISK_CHECK_MS) {
       this._diskCheckedAt = this.now();
       await this._checkDisk();
@@ -153,11 +191,43 @@ class CameraUploads extends EventEmitter {
     if (this._pass) return this._pass;
     if (!this.getSettings().enabled) return Promise.resolve();
     this._abort = new AbortController();
-    this._pass = this._runPass(this._abort.signal).finally(() => {
+    return this._exclusive(() => this._runPass(this._abort.signal));
+  }
+
+  /** Uploads and deletes take turns. */
+  _exclusive(work) {
+    this._pass = work().finally(() => {
       this._pass = null;
       this._abort = null;
     });
     return this._pass;
+  }
+
+  /** Deletes every finished recording no open request needs. */
+  async deleteAll() {
+    const result = (refused) => ({ refused, kept: this.files.list().length });
+    if (this._uploading) return result(true);
+    while (this._pass) await this._pass;
+    if (!this._mayDelete()) return result(true);
+    return this._exclusive(async () => {
+      if (!(await this._mayUpload())) return result(true);
+      await this.refresh();
+      await this._cleanup({ all: true });
+      this._changed();
+      return result(false);
+    });
+  }
+
+  _mayDelete() {
+    return this._obs === 'idle' || this._obs === 'offline';
+  }
+
+  async _cleanupWhileOff() {
+    if (!this._mayDelete()) return;
+    await this.refresh();
+    if (this.files.removable(this._neededRanges()).length === 0 || !(await this._mayUpload())) return;
+    await this._cleanup();
+    this._changed();
   }
 
   _pause() {
@@ -244,9 +314,13 @@ class CameraUploads extends EventEmitter {
     }
   }
 
-  async _cleanup() {
+  _neededRanges() {
+    return this._openRequests().map(this._range);
+  }
+
+  async _cleanup({ all = false } = {}) {
     try {
-      await this.files.cleanup(this._openRequests().map(this._range));
+      await this.files.cleanup(this._neededRanges(), { all, allowed: () => this._mayDelete() });
     } catch (err) {
       this._log(err);
     }
@@ -395,6 +469,38 @@ class CameraUploads extends EventEmitter {
     if (patch) requests[id] = { ...requests[id], ...patch };
     else delete requests[id];
     this._saveState({ requests });
+  }
+
+  // --- is OBS really recording ------------------------------------------------------
+
+  _expectRecording(expected) {
+    if (expected === Boolean(this._watch)) return;
+    this._watch = expected ? { checkedAt: -Infinity, seen: null, stalled: 0 } : null;
+    this._setRecording(expected ? 'waiting' : null);
+  }
+
+  async _checkRecording() {
+    const watch = this._watch;
+    if (!watch || this.now() - watch.checkedAt < RECORDING_CHECK_MS) return;
+    watch.checkedAt = this.now();
+    const seen = await this.files.probe(watch.seen);
+    if (!seen || this._watch !== watch) return;
+    const first = !watch.seen;
+    watch.seen = seen;
+    if (first) return;
+    watch.stalled = seen.grew ? 0 : watch.stalled + 1;
+    if (seen.grew) this._setRecording('ok');
+    if (watch.stalled < STALLED_CHECKS) return;
+    this._setRecording('missing');
+    if (this._notifiedThisStream) return;
+    this._notifiedThisStream = true;
+    this.notify(NOT_RECORDING);
+  }
+
+  _setRecording(recording) {
+    if (this._recording === recording) return;
+    this._recording = recording;
+    this._changed();
   }
 
   // --- disk -----------------------------------------------------------------------

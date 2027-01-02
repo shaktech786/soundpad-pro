@@ -1,6 +1,6 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
-  CameraRecording, CameraFilterState, CameraRecordingStatus, FILTER_KIND, FILTER_NAME, INITIAL_FILTER_STATE,
+  CameraRecording, CameraFilterState, CameraRecordingStatus, CameraReport, FILTER_KIND, FILTER_NAME, INITIAL_FILTER_STATE,
   filterSettings, statusLine,
 } from '../utils/cameraRecording'
 
@@ -59,6 +59,7 @@ let status: CameraRecordingStatus
 let encoder: { listed: boolean; encoder: string | null }
 let local: boolean
 let reported: string[]
+let told: CameraReport
 let state: CameraFilterState
 let camera: CameraRecording
 
@@ -71,7 +72,7 @@ beforeEach(() => {
   obs = new FakeObs()
   status = {
     enabled: true, camera: null, installed: [], folder: 'C:/Videos/Prelive Camera', filenameFormat: 'cam_%hh',
-    usedBytes: 0, uploading: null, problem: null, lowDisk: false,
+    usedBytes: 0, uploading: null, problem: null, lowDisk: false, recording: null, canDelete: false,
   }
   encoder = { listed: true, encoder: 'obs_nvenc_h264_tex' }
   local = true
@@ -83,7 +84,10 @@ beforeEach(() => {
       cameraRecordingGetStatus: async () => status,
       cameraRecordingSetSettings: async (patch) => (status = { ...status, ...patch }),
       cameraRecordingFindEncoder: async () => encoder,
-      cameraRecordingReportObs: (activity) => { reported.push(activity) },
+      cameraRecordingReportObs: (activity, report) => {
+        reported.push(activity)
+        told = report
+      },
     }),
     isLocal: () => local,
     onChange: (next) => { state = next },
@@ -229,6 +233,7 @@ describe('never while OBS is streaming or recording', () => {
     await camera.identified()
     obs.streaming = true
     camera.streamChanged(event('STARTED'))
+    status.recording = 'ok'
     expect(statusLine(status, state).text).toBe('Recording with the stream')
     status.enabled = false
     await camera.sync()
@@ -310,4 +315,71 @@ test('the status line follows the upload', () => {
   expect(statusLine({ ...status, problem: 'scope' }, ready).text).toContain('camera:write')
   expect(statusLine({ ...status, lowDisk: true }, ready).text).toContain('disk')
   expect(statusLine(status, INITIAL_FILTER_STATE).text).toBe('Connect OBS.')
+})
+
+describe('whether a recording is expected', () => {
+  test('from stream start to stop, but not while it connects or reconnects', async () => {
+    await camera.identified()
+    expect(told).toEqual({ streamOver: true, cameraExpected: false })
+    for (const [phase, cameraExpected] of [
+      ['STARTING', false], ['STARTED', true], ['RECONNECTING', false], ['RECONNECTED', true], ['STOPPING', false],
+    ] as const) {
+      camera.streamChanged({ ...event(phase), outputActive: phase === 'STARTED' || phase === 'RECONNECTED' })
+      expect([phase, told]).toEqual([phase, { streamOver: false, cameraExpected }])
+    }
+    camera.streamChanged(event('STOPPED'))
+    expect(told).toEqual({ streamOver: true, cameraExpected: false })
+  })
+
+  test('not for a local recording, which the filter ignores', async () => {
+    await camera.identified()
+    camera.recordChanged(event('STARTED'))
+    expect(reported.at(-1)).toBe('live')
+    expect(told.cameraExpected).toBe(false)
+  })
+
+  test('not for a filter that still waits to be added or removed', async () => {
+    obs.streaming = true
+    await camera.identified()
+    expect(told.cameraExpected).toBe(false)
+    camera.streamChanged(event('STOPPED'))
+    obs.streaming = false
+    await vi.advanceTimersByTimeAsync(6_000)
+    obs.streaming = true
+    camera.streamChanged(event('STARTED'))
+    expect(told.cameraExpected).toBe(true)
+    status.enabled = false
+    await camera.sync()
+    expect(told.cameraExpected).toBe(false)
+  })
+
+  test('stays expected through a look at OBS during the stream', async () => {
+    await camera.identified()
+    obs.streaming = true
+    camera.streamChanged(event('STARTED'))
+    const before = reported.length
+    camera.sourcesChanged()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(obs.requests.filter((r) => r === 'GetInputList')).toHaveLength(2)
+    expect(reported).toHaveLength(before)
+    expect(told.cameraExpected).toBe(true)
+  })
+
+  test('a lost OBS connection does not end the stream', async () => {
+    await camera.identified()
+    camera.streamChanged(event('STARTED'))
+    camera.closed()
+    expect(told).toEqual({ streamOver: false, cameraExpected: false })
+  })
+
+  test('only files that arrive count as recording', () => {
+    const live = { ...INITIAL_FILTER_STATE, connected: true, installed: true, streaming: true }
+    expect(statusLine({ ...status, recording: 'ok' }, live).text).toBe('Recording with the stream')
+    expect(statusLine({ ...status, recording: 'waiting' }, live)).toEqual({
+      text: 'Checking that your camera is being recorded', tone: 'busy',
+    })
+    expect(statusLine({ ...status, recording: 'missing' }, live)).toEqual({
+      text: 'Your camera is not being recorded. Your stream is fine.', tone: 'fix',
+    })
+  })
 })

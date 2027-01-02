@@ -37,9 +37,19 @@ export interface CameraRecordingStatus extends CameraSettings {
   uploading: { current: number; total: number } | null
   problem: 'key' | 'scope' | 'offline' | 'folder' | null
   lowDisk: boolean
+  // Whether files arrive during a stream. Null when none are expected.
+  recording: 'waiting' | 'ok' | 'missing' | null
+  canDelete: boolean
 }
 
 export type ObsActivity = 'offline' | 'unknown' | 'idle' | 'live'
+
+export interface CameraReport {
+  // OBS has said that no stream is running.
+  streamOver: boolean
+  // The stream runs steadily and the filter is in place, so files must arrive.
+  cameraExpected: boolean
+}
 
 export type FilterProblem =
   | 'remote'
@@ -76,7 +86,7 @@ export interface CameraRecordingApi {
   cameraRecordingGetStatus: () => Promise<CameraRecordingStatus>
   cameraRecordingSetSettings: (patch: Partial<CameraSettings>) => Promise<CameraRecordingStatus>
   cameraRecordingFindEncoder: () => Promise<{ listed: boolean; encoder: string | null }>
-  cameraRecordingReportObs: (activity: ObsActivity) => void
+  cameraRecordingReportObs: (activity: ObsActivity, report: CameraReport) => void
 }
 
 interface OutputEvent {
@@ -95,6 +105,8 @@ interface Options {
 type Output = { state: 'unknown' | 'idle' | 'live'; since: number }
 
 class ObsBusyError extends Error {}
+
+const STEADY_STATES = ['OBS_WEBSOCKET_OUTPUT_STARTED', 'OBS_WEBSOCKET_OUTPUT_RECONNECTED']
 
 const sameCamera = (a: Camera, b: Camera) => (a.uuid && b.uuid ? a.uuid === b.uuid : a.name === b.name)
 
@@ -142,6 +154,9 @@ export class CameraRecording {
   private connected = false
   private stream: Output = { state: 'unknown', since: 0 }
   private record: Output = { state: 'unknown', since: 0 }
+  // Streaming, and not still connecting, reconnecting or stopping.
+  private steady = false
+  private lastReport = ''
   private outputEvents = 0
   private state = INITIAL_FILTER_STATE
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -165,7 +180,6 @@ export class CameraRecording {
     this.connected = false
     this.clearTimer()
     this.update({ ...INITIAL_FILTER_STATE })
-    this.report()
   }
 
   stop() {
@@ -175,6 +189,7 @@ export class CameraRecording {
 
   streamChanged(event: OutputEvent) {
     this.stream = this.fromEvent(event)
+    this.steady = event.outputState ? STEADY_STATES.includes(event.outputState) : Boolean(event.outputActive)
     this.outputChanged()
   }
 
@@ -231,15 +246,15 @@ export class CameraRecording {
     const { inputs } = await this.options.obs.call('GetInputList', { inputKind: CAMERA_KIND })
     const cameras: Camera[] = (inputs ?? []).map((i: any) => ({ name: i.inputName, uuid: i.inputUuid ?? null }))
     const target = pickCamera(status.camera, cameras)
-    this.update({ connected: true, cameras, camera: target, installed: false })
+    this.update({ connected: true, cameras, camera: target })
 
     if (!status.enabled) {
       await this.removeExcept(null, status.installed, cameras)
-      this.update({ pending: false, problem: null })
+      this.update({ installed: false, pending: false, problem: null })
       return
     }
 
-    const blocked = (problem: FilterProblem) => this.update({ pending: false, problem })
+    const blocked = (problem: FilterProblem) => this.update({ installed: false, pending: false, problem })
     const { sourceFilterKinds } = await this.options.obs.call('GetSourceFilterKindList')
     if (!(sourceFilterKinds ?? []).includes(FILTER_KIND)) return blocked('no-plugin')
     if (!target) return blocked(cameras.length === 0 ? 'no-camera' : 'pick-camera')
@@ -311,6 +326,7 @@ export class CameraRecording {
     // An event that arrived meanwhile is newer than these answers.
     if (seen !== this.outputEvents) return
     this.stream = this.fromStatus(this.stream, Boolean(stream.outputActive || stream.outputReconnecting))
+    this.steady = Boolean(stream.outputActive && !stream.outputReconnecting)
     this.record = this.fromStatus(this.record, Boolean(record.outputActive || record.outputPaused))
     this.report()
   }
@@ -330,7 +346,6 @@ export class CameraRecording {
   private outputChanged() {
     this.outputEvents += 1
     this.update({ streaming: this.stream.state === 'live' })
-    this.report()
     if (this.activity() === 'idle') this.schedule(SETTLE_MS)
   }
 
@@ -343,7 +358,16 @@ export class CameraRecording {
   }
 
   private report() {
-    this.options.api()?.cameraRecordingReportObs?.(this.activity())
+    const { installed, pending, problem } = this.state
+    const activity = this.activity()
+    const report: CameraReport = {
+      streamOver: this.stream.state === 'idle',
+      cameraExpected: activity === 'live' && this.steady && installed && !pending && !problem,
+    }
+    const key = JSON.stringify([activity, report])
+    if (key === this.lastReport) return
+    this.lastReport = key
+    this.options.api()?.cameraRecordingReportObs?.(activity, report)
   }
 
   private async save(patch: Partial<CameraSettings>) {
@@ -367,6 +391,7 @@ export class CameraRecording {
   private update(patch: Partial<CameraFilterState>) {
     this.state = { ...this.state, streaming: this.stream.state === 'live', ...patch }
     this.options.onChange(this.state)
+    this.report()
   }
 
   private schedule(delay: number) {
@@ -413,9 +438,14 @@ export function statusLine(status: CameraRecordingStatus, filter: CameraFilterSt
     return { text: 'Off', tone: 'off' }
   }
   if (filter.problem) return fix(FILTER_PROBLEMS[filter.problem])
+  if (status.recording === 'missing') return fix('Your camera is not being recorded. Your stream is fine.')
   if (status.lowDisk) return fix('Your disk is almost full. Free up some space.')
   if (filter.pending) return { text: 'Waiting for OBS to stop streaming or recording.', tone: 'busy' }
-  if (filter.streaming && filter.installed) return { text: 'Recording with the stream', tone: 'ok' }
+  if (filter.streaming && filter.installed) {
+    return status.recording === 'ok'
+      ? { text: 'Recording with the stream', tone: 'ok' }
+      : { text: 'Checking that your camera is being recorded', tone: 'busy' }
+  }
   if (status.uploading) {
     return { text: `Uploading ${status.uploading.current} of ${status.uploading.total}`, tone: 'busy' }
   }

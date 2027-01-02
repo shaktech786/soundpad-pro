@@ -479,3 +479,276 @@ describe('disk space', () => {
     expect(fs.readdirSync(folder)).toEqual([names[0]])
   })
 })
+
+describe('whether the camera is really being recorded', () => {
+  const MINUTE = 60_000
+  const expected = { streamOver: false, cameraExpected: true }
+  const missing = () => notify.mock.calls.filter(([text]) => text.includes('not being recorded'))
+  /** One minute of ticks, with `each` playing OBS at the start of it. */
+  const minutes = async (count: number, each: (i: number) => void = () => {}) => {
+    for (let i = 0; i < count; i += 1) {
+      each(i)
+      for (let t = 0; t < 12; t += 1) {
+        now += 5_000
+        await uploads.tick()
+      }
+    }
+  }
+  const goLive = async () => {
+    uploads.reportObs('live', expected)
+    await uploads.tick()
+  }
+
+  test('says so, and notifies once, when no file appears within 3 minutes', async () => {
+    recordStream(now - 3 * HOUR, 2)
+    await goLive()
+    expect(uploads.status().recording).toBe('waiting')
+    await minutes(2)
+    expect(missing()).toHaveLength(0)
+    await minutes(2)
+    expect(uploads.status().recording).toBe('missing')
+    expect(missing()).toEqual([['Your camera is not being recorded. Your stream is fine.']])
+    await minutes(10)
+    expect(missing()).toHaveLength(1)
+    expect(prelive.calls).toEqual([])
+  })
+
+  test('also when the folder is not there', async () => {
+    fs.rmSync(folder, { recursive: true })
+    await goLive()
+    await minutes(4)
+    expect(uploads.status().recording).toBe('missing')
+    expect(fs.existsSync(folder)).toBe(false)
+  })
+
+  test('new files every minute mean it is recorded', async () => {
+    await goLive()
+    await minutes(15, () => recordStream(now, 1))
+    expect(uploads.status().recording).toBe('ok')
+    expect(missing()).toHaveLength(0)
+  })
+
+  test('one growing file is enough, even when its modified time never moves', async () => {
+    const [name] = recordStream(now, 1)
+    const file = path.join(folder, name)
+    const { mtime } = fs.statSync(file)
+    await goLive()
+    await minutes(10, () => {
+      fs.appendFileSync(file, 'more')
+      fs.utimesSync(file, mtime, mtime)
+    })
+    expect(uploads.status().recording).toBe('ok')
+  })
+
+  test('reads the size from the open file, not from directory data Windows updates late', async () => {
+    const [name] = recordStream(now, 1)
+    await goLive()
+    const real = fs.promises.stat
+    const stale = await real(path.join(folder, name))
+    const stat = vi.spyOn(fs.promises, 'stat').mockResolvedValue(stale as any)
+    await minutes(5, () => fs.appendFileSync(path.join(folder, name), 'more'))
+    stat.mockRestore()
+    expect(uploads.status().recording).toBe('ok')
+  })
+
+  test('files that cannot be opened still count when new, and never raise the alarm', async () => {
+    recordStream(now, 1)
+    const open = vi.spyOn(fs.promises, 'open').mockRejectedValue(Object.assign(new Error('locked'), { code: 'EBUSY' }))
+    await goLive()
+    await minutes(5)
+    expect(missing()).toHaveLength(0)
+    await minutes(2, () => recordStream(now, 1))
+    open.mockRestore()
+    expect(uploads.status().recording).toBe('ok')
+  })
+
+  test('new files count though their names sort first, as when clocks go back', async () => {
+    recordStream(now + HOUR, 1)
+    await goLive()
+    await minutes(6, () => recordStream(now, 1))
+    expect(uploads.status().recording).toBe('ok')
+  })
+
+  test('growth that stops mid-stream is noticed, and clears when it resumes', async () => {
+    await goLive()
+    await minutes(5, () => recordStream(now, 1))
+    await minutes(5)
+    expect(uploads.status().recording).toBe('missing')
+    await minutes(2, () => recordStream(now, 1))
+    expect(uploads.status().recording).toBe('ok')
+    await minutes(5)
+    expect(uploads.status().recording).toBe('missing')
+    expect(missing()).toHaveLength(1)
+  })
+
+  test('deleting files is not recording', async () => {
+    const names = recordStream(now - 3 * HOUR, 6)
+    await goLive()
+    await minutes(5, (i) => fs.unlinkSync(path.join(folder, names[i])))
+    expect(uploads.status().recording).toBe('missing')
+  })
+
+  test('a reconnect starts the wait over and does not notify again', async () => {
+    await goLive()
+    await minutes(2)
+    uploads.reportObs('live', { streamOver: false, cameraExpected: false })
+    await minutes(10)
+    expect(uploads.status().recording).toBeNull()
+    await goLive()
+    await minutes(2)
+    expect(missing()).toHaveLength(0)
+    await minutes(2)
+    expect(missing()).toHaveLength(1)
+    uploads.reportObs('offline', { streamOver: false, cameraExpected: false })
+    await goLive()
+    await minutes(4)
+    expect(missing()).toHaveLength(1)
+  })
+
+  test('the next stream may notify again', async () => {
+    await goLive()
+    await minutes(4)
+    uploads.reportObs('idle', { streamOver: true, cameraExpected: false })
+    expect(uploads.status().recording).toBeNull()
+    await goLive()
+    await minutes(4)
+    expect(missing()).toHaveLength(2)
+  })
+
+  test('a PC that slept does not count the lost time', async () => {
+    await goLive()
+    await minutes(1)
+    now += HOUR
+    await uploads.tick()
+    expect(missing()).toHaveLength(0)
+  })
+
+  test('live without an expected recording is not checked', async () => {
+    uploads.reportObs('live', { streamOver: true, cameraExpected: false })
+    await minutes(10)
+    expect(uploads.status().recording).toBeNull()
+    expect(missing()).toHaveLength(0)
+  })
+})
+
+describe('recordings with the switch off', () => {
+  const left = () => fs.readdirSync(folder).sort()
+  const off = () => uploads.setSettings({ enabled: false })
+  const halfHours = async (count: number) => {
+    for (let i = 0; i < count; i += 1) {
+      now += 30 * 60_000 + 1
+      await uploads.tick()
+    }
+  }
+
+  test('still go after 7 days, without a request and without touching anything else', async () => {
+    recordStream(now - 8 * 24 * HOUR, 2)
+    const [recent] = recordStream(now - 24 * HOUR, 1)
+    fs.writeFileSync(path.join(folder, 'mine.mkv'), 'x')
+    off()
+    await halfHours(2)
+    expect(left()).toEqual(['mine.mkv', recent].sort())
+    expect(prelive.calls).toEqual([])
+  })
+
+  test('still go above the size limit, oldest first', async () => {
+    uploads = makeUploads({ maxTotalBytes: 2500 })
+    uploads.reportObs('idle')
+    const names = recordStream(now - 5 * HOUR, 4)
+    off()
+    await halfHours(2)
+    expect(left()).toEqual(names.slice(2))
+  })
+
+  test.each([['live', false], ['unknown', false], ['offline', true], ['offline', null]])(
+    'stay while OBS is %s (running: %s)', async (activity, running) => {
+      recordStream(now - 8 * 24 * HOUR, 2)
+      off()
+      uploads.reportObs(activity)
+      isObsRunning.mockResolvedValue(running)
+      await halfHours(3)
+      expect(left()).toHaveLength(2)
+    })
+
+  test('a folder that never existed is not created', async () => {
+    fs.rmSync(folder, { recursive: true })
+    off()
+    await uploads.refresh()
+    await halfHours(3)
+    expect(fs.existsSync(folder)).toBe(false)
+    expect(fs.existsSync(path.join(root, 'manifest.json'))).toBe(false)
+    expect(uploads.status()).toMatchObject({ usedBytes: 0, canDelete: false })
+  })
+
+  test('a folder the user deleted uses no space', async () => {
+    recordStream(now - HOUR, 2)
+    off()
+    expect((await uploads.refresh()).usedBytes).toBe(2000)
+    fs.rmSync(folder, { recursive: true })
+    expect((await uploads.refresh()).usedBytes).toBe(0)
+    expect(fs.existsSync(folder)).toBe(false)
+  })
+})
+
+describe('deleting all recordings', () => {
+  const settle = async () => {
+    await uploads.refresh()
+    now += 11_000
+  }
+
+  test('removes every recording and nothing foreign, with the switch on or off', async () => {
+    for (const enabled of [true, false]) {
+      uploads.setSettings({ enabled })
+      recordStream(now - HOUR, 3)
+      fs.writeFileSync(path.join(folder, 'mine.mkv'), 'x')
+      await settle()
+      expect(uploads.status().canDelete).toBe(true)
+      expect(await uploads.deleteAll()).toEqual({ refused: false, kept: 0 })
+      expect(fs.readdirSync(folder)).toEqual(['mine.mkv'])
+      expect(uploads.status()).toMatchObject({ usedBytes: 0, canDelete: false })
+    }
+    expect(prelive.calls).toEqual([])
+  })
+
+  test.each([['live', false], ['unknown', false], ['offline', true]])(
+    'is refused while OBS is %s (running: %s)', async (activity, running) => {
+      recordStream(now - HOUR, 2)
+      await settle()
+      uploads.reportObs(activity)
+      isObsRunning.mockResolvedValue(running)
+      expect(await uploads.deleteAll()).toEqual({ refused: true, kept: 2 })
+      expect(fs.readdirSync(folder)).toHaveLength(2)
+    })
+
+  test('is refused while a file uploads', async () => {
+    const names = recordStream(now - 3 * HOUR, 2)
+    ask('r1', now - 3 * HOUR, now - 3 * HOUR + 30_000)
+    let during: any
+    prelive.onPut = () => { during ??= { canDelete: uploads.status().canDelete, result: uploads.deleteAll() } }
+    await passes()
+    expect(during.canDelete).toBe(false)
+    expect(await during.result).toEqual({ refused: true, kept: 2 })
+    expect(fs.readdirSync(folder)).toEqual(names)
+  })
+
+  test('keeps what an open request needs, and says how many', async () => {
+    const names = recordStream(now - 3 * HOUR, 4)
+    ask('r1', now - 3 * HOUR, now - 3 * HOUR + 10_000)
+    prelive.fail['POST /api/v1/camera/requests/r1/files'] = [500]
+    await passes()
+    expect(await uploads.deleteAll()).toEqual({ refused: false, kept: 1 })
+    expect(fs.readdirSync(folder)).toEqual([names[0]])
+  })
+
+  test('stops when a stream starts halfway', async () => {
+    recordStream(now - HOUR, 3)
+    await settle()
+    const unlink = fs.promises.unlink
+    const spy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+      await unlink(file)
+      uploads.reportObs('live')
+    })
+    expect(await uploads.deleteAll()).toEqual({ refused: false, kept: 2 })
+    spy.mockRestore()
+  })
+})

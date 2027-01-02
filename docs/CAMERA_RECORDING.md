@@ -21,6 +21,9 @@ the audio track the stream uses. That is about 4.5 GB an hour.
 - **Filters on the camera show in the recording**, wherever they sit in the list. The plugin records the
   finished camera source and passes its own place in the list straight through. To keep a color or chroma
   key filter out of the recording, put the camera in its own scene and add the filter to that scene.
+- During a stream Deck looks once a minute whether a recording appeared or grew. After three looks without
+  either, the settings say the camera is not being recorded and one notification per stream says so too.
+  It clears when files arrive again. Deck changes nothing in OBS to fix it while live.
 - obs-websocket cannot list encoders, so `main/obs-encoders.js` reads the list OBS writes to its log at
   startup.
 
@@ -33,8 +36,9 @@ They are in `Prelive Camera` in your Videos folder, named with their local start
   request needs.
 - Deck only touches files named the way its filter names them.
 - Deck warns when less than 10 GB is free on the disk.
-- Turning the switch off stops everything, cleanup included. Delete the folder yourself if you want the
-  space back.
+- Both limits still apply with the switch off.
+- **Delete camera recordings** in the settings deletes them all now, except files an open request still
+  needs or that OBS only just finished. It is off while OBS is live or a file uploads.
 
 ## Uploads
 

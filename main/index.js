@@ -1243,11 +1243,12 @@ ipcMain.handle('prelive:disconnect', async () => {
 
 const SOURCE_RECORD_URL = 'https://obsproject.com/forum/resources/source-record.1285/';
 
-ipcMain.handle('camera-recording:get-status', () => cameraUploads.status());
+ipcMain.handle('camera-recording:get-status', () => cameraUploads.refresh());
 ipcMain.handle('camera-recording:set-settings', (event, patch) => cameraUploads.setSettings(patch || {}));
 ipcMain.handle('camera-recording:find-encoder', () => findHardwareEncoder(obsConfigDir));
 ipcMain.handle('camera-recording:open-plugin-page', () => shell.openExternal(SOURCE_RECORD_URL));
-ipcMain.on('camera-recording:obs-state', (event, activity) => cameraUploads.reportObs(activity));
+ipcMain.handle('camera-recording:delete-all', () => cameraUploads.deleteAll());
+ipcMain.on('camera-recording:obs-state', (event, activity, report) => cameraUploads.reportObs(activity, report));
 
 // --- OBS Setup tool IPC Handlers (PRE-392) ---
 //

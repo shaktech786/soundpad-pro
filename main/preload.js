@@ -173,7 +173,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cameraRecordingSetSettings: (patch) => ipcRenderer.invoke('camera-recording:set-settings', patch),
   cameraRecordingFindEncoder: () => ipcRenderer.invoke('camera-recording:find-encoder'),
   cameraRecordingOpenPluginPage: () => ipcRenderer.invoke('camera-recording:open-plugin-page'),
-  cameraRecordingReportObs: (activity) => ipcRenderer.send('camera-recording:obs-state', activity),
+  cameraRecordingDeleteAll: () => ipcRenderer.invoke('camera-recording:delete-all'),
+  cameraRecordingReportObs: (activity, report) => ipcRenderer.send('camera-recording:obs-state', activity, report),
   onCameraRecordingStatusChanged: (callback) => {
     const handler = (_event, status) => callback(status);
     ipcRenderer.on('camera-recording:status-changed', handler);

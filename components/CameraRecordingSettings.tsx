@@ -13,6 +13,7 @@ export const CameraRecordingSettings: React.FC<CameraRecordingSettingsProps> = (
   const { cameraFilter, syncCameraFilter } = useOBS()
   const { theme } = useTheme()
   const [status, setStatus] = useState<CameraRecordingStatus | null>(null)
+  const [deleteNote, setDeleteNote] = useState<string | null>(null)
 
   useEffect(() => {
     const api = window.electronAPI
@@ -25,6 +26,14 @@ export const CameraRecordingSettings: React.FC<CameraRecordingSettingsProps> = (
   const save = async (patch: Partial<CameraSettings>) => {
     setStatus(await window.electronAPI!.cameraRecordingSetSettings(patch))
     await syncCameraFilter()
+  }
+
+  const handleDelete = async () => {
+    if (!confirm('Delete all camera recordings?')) return
+    const { refused, kept } = await window.electronAPI!.cameraRecordingDeleteAll()
+    if (refused) setDeleteNote('Not deleted. OBS or an upload is using them.')
+    else if (kept === 0) setDeleteNote(null)
+    else setDeleteNote(`Kept ${kept} file${kept === 1 ? ' that is' : 's that are'} still needed.`)
   }
 
   const cardClass = theme === 'light' ? 'bg-gray-100' : 'bg-gray-800'
@@ -115,6 +124,17 @@ export const CameraRecordingSettings: React.FC<CameraRecordingSettingsProps> = (
               </button>
             )}
           </div>
+
+          <button
+            onClick={() => void handleDelete()}
+            disabled={!status.canDelete}
+            className={`w-full px-6 py-3 bg-red-600 hover:bg-red-700 disabled:cursor-not-allowed text-white font-bold rounded-lg transition-colors ${
+              theme === 'light' ? 'disabled:bg-gray-300' : 'disabled:bg-gray-700'
+            }`}
+          >
+            Delete camera recordings
+          </button>
+          {deleteNote && <div className={`text-sm ${labelClass}`}>{deleteNote}</div>}
         </div>
       )}
     </div>

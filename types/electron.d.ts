@@ -138,7 +138,11 @@ interface ElectronAPI {
   ) => Promise<import('../utils/cameraRecording').CameraRecordingStatus>
   cameraRecordingFindEncoder: () => Promise<{ listed: boolean; encoder: string | null }>
   cameraRecordingOpenPluginPage: () => Promise<void>
-  cameraRecordingReportObs: (activity: import('../utils/cameraRecording').ObsActivity) => void
+  cameraRecordingDeleteAll: () => Promise<{ refused: boolean; kept: number }>
+  cameraRecordingReportObs: (
+    activity: import('../utils/cameraRecording').ObsActivity,
+    report: import('../utils/cameraRecording').CameraReport,
+  ) => void
   onCameraRecordingStatusChanged: (
     callback: (status: import('../utils/cameraRecording').CameraRecordingStatus) => void,
   ) => (() => void)
