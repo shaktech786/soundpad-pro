@@ -131,6 +131,18 @@ interface ElectronAPI {
   preliveOpenApiKeysPage: () => Promise<{ success: boolean }>
   onPreliveStatusChanged: (callback: (status: PreliveStatus) => void) => (() => void)
 
+  // Camera recording for Prelive's clips
+  cameraRecordingGetStatus: () => Promise<import('../utils/cameraRecording').CameraRecordingStatus>
+  cameraRecordingSetSettings: (
+    patch: Partial<import('../utils/cameraRecording').CameraSettings>,
+  ) => Promise<import('../utils/cameraRecording').CameraRecordingStatus>
+  cameraRecordingFindEncoder: () => Promise<{ listed: boolean; encoder: string | null }>
+  cameraRecordingOpenPluginPage: () => Promise<void>
+  cameraRecordingReportObs: (activity: import('../utils/cameraRecording').ObsActivity) => void
+  onCameraRecordingStatusChanged: (
+    callback: (status: import('../utils/cameraRecording').CameraRecordingStatus) => void,
+  ) => (() => void)
+
   // OBS Setup tool (bundled standalone binary — PRE-392)
   obsSetupRun: () => Promise<{ success: boolean; error?: string }>
   obsSetupGetVersionInfo: () => Promise<ObsSetupVersionInfo | null>

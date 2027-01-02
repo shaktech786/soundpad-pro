@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react'
 import OBSWebSocket from 'obs-websocket-js'
 import { createStreamHealthWatcher } from '../utils/streamHealth'
+import { CameraRecording, CameraFilterState, INITIAL_FILTER_STATE } from '../utils/cameraRecording'
 
 export interface OBSConnectionConfig {
   address: string
@@ -39,6 +40,9 @@ interface OBSContextType {
   disconnect: () => Promise<void>
   executeAction: (action: OBSAction) => Promise<void>
   refreshOBSState: () => Promise<void>
+  cameraFilter: CameraFilterState
+  // Applies changed camera recording settings to OBS.
+  syncCameraFilter: () => Promise<void>
 }
 
 const OBSContext = createContext<OBSContextType | undefined>(undefined)
@@ -68,6 +72,8 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
     sources: []
   })
 
+  const [cameraFilter, setCameraFilter] = useState<CameraFilterState>(INITIAL_FILTER_STATE)
+
   const obsRef = useRef<OBSWebSocket | null>(null)
   const isInitialized = useRef(false)
   const autoConnectAttempted = useRef(false)
@@ -77,12 +83,15 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
   const connectedRef = useRef(false)
   const addressRef = useRef('')
   const healthRef = useRef<ReturnType<typeof createStreamHealthWatcher> | null>(null)
+  const cameraRef = useRef<CameraRecording | null>(null)
+
+  const isLocalOBS = () => ['localhost', '127.0.0.1', '::1'].includes(addressRef.current.trim().toLowerCase())
 
   // The crash watchdog reopens the OBS on this PC, so a remote OBS says nothing about it.
   const reportStream = (streaming: boolean) => {
     if (streaming) healthRef.current?.start()
     else healthRef.current?.stop()
-    if (!['localhost', '127.0.0.1', '::1'].includes(addressRef.current.trim().toLowerCase())) return
+    if (!isLocalOBS()) return
     ;(window as any).electronAPI?.obsWatchdogReportStream?.(streaming)
   }
 
@@ -106,6 +115,19 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
     healthRef.current = health
     obs.on('InputVolumeMeters', (data) => health.meters(data))
 
+    const camera = new CameraRecording({
+      obs,
+      api: () => window.electronAPI,
+      isLocal: isLocalOBS,
+      onChange: setCameraFilter,
+    })
+    cameraRef.current = camera
+    const sourcesChanged = () => camera.sourcesChanged()
+    obs.on('InputCreated', sourcesChanged)
+    obs.on('InputRemoved', sourcesChanged)
+    obs.on('InputNameChanged', sourcesChanged)
+    obs.on('CurrentSceneCollectionChanged', sourcesChanged)
+
     obs.on('ConnectionOpened', () => {
       console.log('🟢 OBS WebSocket connection opened')
     })
@@ -119,6 +141,8 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
       // Stop reconnect loop immediately instead of waiting for next interval check
       stopReconnectLoop()
 
+      void camera.identified()
+
       // Fetch initial state
       try {
         await refreshOBSStateInternal()
@@ -130,6 +154,7 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
     obs.on('ConnectionClosed', () => {
       console.log('🔴 OBS WebSocket connection closed')
       health.stop()
+      camera.closed()
       setConnected(false)
       setConnecting(false)
       isConnectingRef.current = false
@@ -152,6 +177,7 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
     // Listen to OBS state changes
     obs.on('StreamStateChanged', (data: any) => {
       console.log('🔴 Stream state changed:', data.outputActive)
+      camera.streamChanged(data)
       setOBSState(prev => ({ ...prev, streaming: data.outputActive }))
       // OBS calls a reconnecting stream inactive, but the streamer is still live.
       reportStream(data.outputActive || data.outputState === 'OBS_WEBSOCKET_OUTPUT_RECONNECTING')
@@ -159,6 +185,7 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
 
     obs.on('RecordStateChanged', (data: any) => {
       console.log('⏺️ Record state changed:', data.outputActive)
+      camera.recordChanged(data)
       setOBSState(prev => ({ ...prev, recording: data.outputActive }))
     })
 
@@ -175,6 +202,7 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
     // Cleanup on unmount
     return () => {
       health.stop()
+      camera.stop()
       if (obsRef.current) {
         console.log('🧹 Cleaning up OBS connection')
         obsRef.current.disconnect().catch(() => {})
@@ -391,6 +419,10 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
     await refreshOBSStateInternal()
   }, [])
 
+  const syncCameraFilter = useCallback(async () => {
+    await cameraRef.current?.sync()
+  }, [])
+
   const disconnect = useCallback(async () => {
     if (!obsRef.current) return
 
@@ -543,7 +575,9 @@ export const OBSProvider: React.FC<OBSProviderProps> = ({ children }) => {
     connect,
     disconnect,
     executeAction,
-    refreshOBSState
+    refreshOBSState,
+    cameraFilter,
+    syncCameraFilter
   }
 
   return (

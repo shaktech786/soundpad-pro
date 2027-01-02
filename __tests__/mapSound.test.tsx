@@ -55,6 +55,7 @@ vi.mock('../contexts/OBSContext', () => ({
     connected: false,
     obsState: { streaming: false, recording: false, replayBufferActive: false, currentScene: null, scenes: [], sources: [] },
     executeAction: vi.fn(),
+    cameraFilter: { installed: false, streaming: false },
   }),
 }))
 

@@ -12,6 +12,7 @@ import { OBSSettings } from '../components/OBSSettings'
 import { LiveSplitSettings } from '../components/LiveSplitSettings'
 import { DiscordSettings } from '../components/DiscordSettings'
 import { PreliveSettings } from '../components/PreliveSettings'
+import { CameraRecordingSettings } from '../components/CameraRecordingSettings'
 import { usePrelive } from '../contexts/PreliveContext'
 import { OBSActionAssigner } from '../components/OBSActionAssigner'
 import { URLInputModal } from '../components/URLInputModal'
@@ -117,7 +118,7 @@ export default function Home() {
   const [audioMode, setAudioMode] = usePersistentStorage<AudioMode>('audio-output-mode', 'wdm')
   const { playSound, stopAll, loadSound, unloadSound, setMasterVolume, asioReady, loadErrors } = useAudioEngine(audioMode)
   const [masterVolume, setMasterVolumeState, masterVolumeLoading] = usePersistentStorage<number>('master-volume', 100)
-  const { connected: obsConnected, executeAction: executeOBSAction, obsState } = useOBS()
+  const { connected: obsConnected, executeAction: executeOBSAction, obsState, cameraFilter } = useOBS()
   const { connected: liveSplitConnected, executeAction: executeLiveSplitAction } = useLiveSplit()
   const { connected: discordConnected, voiceState: discordVoiceState, executeAction: executeDiscordAction, setPushToTalk: setDiscordPushToTalk } = useDiscord()
   const { connected: preliveConnected, gameCount: preliveGameCount } = usePrelive()
@@ -206,6 +207,7 @@ export default function Home() {
   const [showLiveSplitSettings, setShowLiveSplitSettings] = useState(false)
   const [showDiscordSettings, setShowDiscordSettings] = useState(false)
   const [showPreliveSettings, setShowPreliveSettings] = useState(false)
+  const [showCameraSettings, setShowCameraSettings] = useState(false)
   const [assigningAction, setAssigningAction] = useState<number | null>(null)
   const [assigningUrlSound, setAssigningUrlSound] = useState<number | null>(null)
   const [assigningPickerPad, setAssigningPickerPad] = useState<number | null>(null)
@@ -1371,6 +1373,17 @@ export default function Home() {
                     {preliveConnected ? `${preliveGameCount} games` : 'Not connected'}
                   </span>
                 </button>
+
+                {/* Camera recording */}
+                <button
+                  onClick={() => setShowCameraSettings(true)}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                    theme === 'light' ? 'bg-gray-100 hover:bg-gray-200 text-gray-700' : 'bg-gray-800 hover:bg-gray-700 text-gray-300'
+                  }`}
+                >
+                  <StatusDot active={cameraFilter.installed} live={cameraFilter.installed && cameraFilter.streaming} />
+                  <span className="flex-1 text-left">Camera recording</span>
+                </button>
               </SidebarSection>
 
               {/* Section 4: Layout & Profile */}
@@ -1462,6 +1475,14 @@ export default function Home() {
         <div className="fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-50 p-4">
           <div className="max-w-4xl w-full">
             <PreliveSettings onClose={() => setShowPreliveSettings(false)} />
+          </div>
+        </div>
+      )}
+
+      {showCameraSettings && (
+        <div className="fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-50 p-4">
+          <div className="max-w-4xl w-full">
+            <CameraRecordingSettings onClose={() => setShowCameraSettings(false)} />
           </div>
         </div>
       )}

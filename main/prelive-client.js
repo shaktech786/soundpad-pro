@@ -22,7 +22,11 @@
  * low-level JSON GET is injectable (`httpGetJson`) so the fetch/cache/error
  * logic can be unit-tested without a live network.
  */
+const http = require('http');
 const https = require('https');
+const { Readable } = require('stream');
+const { pipeline } = require('stream/promises');
+const { setTimeout: wait } = require('timers/promises');
 const EventEmitter = require('events');
 
 // electron-store key the plaintext API key is persisted under. Flat, credential.
@@ -30,6 +34,7 @@ const API_KEY_STORE_KEY = 'prelive-api-key';
 
 const HISTORY_URL = 'https://prelive.ai/api/v1/games/history';
 const MARK_URL = 'https://prelive.ai/api/v1/streams/mark';
+const CAMERA_URL = 'https://prelive.ai/api/v1/camera/requests';
 
 // A short initial fetch shortly after startup (never blocks launch), then a slow
 // periodic refresh — streamed-game history changes rarely, so there's no need to
@@ -44,6 +49,10 @@ const DEFAULT_FETCH_INTERVAL_MS = 45 * 60 * 1000; // 45 min
 const DEFAULT_RETRY_INTERVAL_MS = 5 * 60 * 1000; // 5 min
 
 const REQUEST_TIMEOUT_MS = 15000;
+
+// 8 Mbit/s, so an upload leaves room for everything else on the connection.
+const UPLOAD_BYTES_PER_SEC = 1_000_000;
+const UPLOAD_IDLE_TIMEOUT_MS = 60000;
 
 const MARK_UNREACHABLE = 'Could not reach Prelive.';
 
@@ -112,6 +121,18 @@ function buildTier(names) {
   return tier;
 }
 
+const transportFor = (url) => (new URL(url).protocol === 'http:' ? http : https);
+
+/** Passes chunks on no faster than `bytesPerSec`. */
+async function* paced(chunks, bytesPerSec, signal) {
+  for await (const chunk of chunks) {
+    const startedAt = Date.now();
+    yield chunk;
+    const pause = (chunk.length / bytesPerSec) * 1000 - (Date.now() - startedAt);
+    if (pause > 0) await wait(pause, undefined, { signal });
+  }
+}
+
 class PreliveClient extends EventEmitter {
   constructor({
     store,
@@ -119,6 +140,8 @@ class PreliveClient extends EventEmitter {
     httpPostJson,
     historyUrl = HISTORY_URL,
     markUrl = MARK_URL,
+    cameraUrl = CAMERA_URL,
+    uploadBytesPerSec = UPLOAD_BYTES_PER_SEC,
     initialDelayMs = DEFAULT_INITIAL_DELAY_MS,
     fetchIntervalMs = DEFAULT_FETCH_INTERVAL_MS,
     retryIntervalMs = DEFAULT_RETRY_INTERVAL_MS,
@@ -128,6 +151,8 @@ class PreliveClient extends EventEmitter {
     this.store = store || null;
     this._historyUrl = historyUrl;
     this._markUrl = markUrl;
+    this._cameraUrl = cameraUrl;
+    this._uploadBytesPerSec = uploadBytesPerSec;
     this._initialDelayMs = initialDelayMs;
     this._fetchIntervalMs = fetchIntervalMs;
     this._retryIntervalMs = retryIntervalMs;
@@ -359,6 +384,77 @@ class PreliveClient extends EventEmitter {
     }
   }
 
+  // --- camera files -------------------------------------------------------
+  // These reject with an Error carrying `.statusCode` for an HTTP error, and
+  // never touch the games-history status, so a key without the `camera:write`
+  // scope keeps working for everything else.
+
+  async listCameraRequests(signal) {
+    const parsed = await this._cameraCall('GET', '', undefined, signal);
+    const requests = parsed && parsed.data && parsed.data.requests;
+    if (!Array.isArray(requests)) throw new Error('prelive returned no camera request list');
+    return requests;
+  }
+
+  async registerCameraFiles(id, files, signal) {
+    const parsed = await this._cameraCall('POST', `/${encodeURIComponent(id)}/files`, { files }, signal);
+    const uploads = parsed && parsed.data && parsed.data.uploads;
+    if (!Array.isArray(uploads)) throw new Error('prelive returned no upload list');
+    return uploads;
+  }
+
+  async completeCameraRequest(id, names, signal) {
+    await this._cameraCall('POST', `/${encodeURIComponent(id)}/complete`, { files: names }, signal);
+  }
+
+  async cameraUnavailable(id, reason, signal) {
+    await this._cameraCall('POST', `/${encodeURIComponent(id)}/unavailable`, { reason }, signal);
+  }
+
+  _cameraCall(method, path, body, signal) {
+    return this._httpsRequestJson(
+      method,
+      `${this._cameraUrl}${path}`,
+      { Authorization: `Bearer ${this._getApiKey()}`, Accept: 'application/json' },
+      body,
+      { signal, allowEmpty: true },
+    );
+  }
+
+  /** Streams an open file to its presigned URL and resolves to the HTTP status.
+   * The API key is not sent: the URL itself is the credential. */
+  async putCameraFile(upload, handle, size, signal) {
+    if (new URL(upload.url).protocol !== new URL(this._cameraUrl).protocol) {
+      throw new Error('refusing an insecure upload URL');
+    }
+    const req = transportFor(upload.url).request(upload.url, {
+      method: 'PUT',
+      // Without a length Node sends chunks, which presigned storage URLs refuse.
+      headers: { ...upload.headers, 'Content-Length': size },
+      timeout: UPLOAD_IDLE_TIMEOUT_MS,
+      signal,
+    });
+    const status = new Promise((resolve, reject) => {
+      req.on('response', (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on('error', reject);
+      req.on('timeout', () => req.destroy(new Error('prelive upload timed out')));
+    });
+    const source = handle.createReadStream({ start: 0, end: size - 1, autoClose: false });
+    const sent = pipeline(Readable.from(paced(source, this._uploadBytesPerSec, signal)), req, { signal });
+    // Storage can answer before the whole file is sent, so the answer decides.
+    sent.catch(() => {});
+    try {
+      return await status;
+    } finally {
+      req.destroy();
+      source.destroy();
+      await sent.catch(() => {});
+    }
+  }
+
   // --- built-in https transport ------------------------------------------
 
   /** Default transport: HTTPS GET returning parsed JSON. Rejects with an Error
@@ -374,15 +470,15 @@ class PreliveClient extends EventEmitter {
     return this._httpsRequestJson('POST', url, headers, body);
   }
 
-  _httpsRequestJson(method, url, headers, body) {
+  _httpsRequestJson(method, url, headers, body, { signal, allowEmpty = false } = {}) {
     const payload = body === undefined ? null : JSON.stringify(body);
     const reqHeaders = payload
       ? { ...headers, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }
       : headers;
     return new Promise((resolve, reject) => {
-      const req = https.request(
+      const req = transportFor(url).request(
         url,
-        { method, headers: reqHeaders, timeout: REQUEST_TIMEOUT_MS },
+        { method, headers: reqHeaders, timeout: REQUEST_TIMEOUT_MS, signal },
         (res) => {
           let data = '';
           res.on('data', (chunk) => {
@@ -394,6 +490,10 @@ class PreliveClient extends EventEmitter {
               const err = new Error(`prelive request failed (HTTP ${statusCode})`);
               err.statusCode = statusCode;
               reject(err);
+              return;
+            }
+            if (allowEmpty && !data.trim()) {
+              resolve(null);
               return;
             }
             try {

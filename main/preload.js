@@ -168,6 +168,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('prelive:status-changed', handler);
   },
 
+  // Camera recording for Prelive's clips
+  cameraRecordingGetStatus: () => ipcRenderer.invoke('camera-recording:get-status'),
+  cameraRecordingSetSettings: (patch) => ipcRenderer.invoke('camera-recording:set-settings', patch),
+  cameraRecordingFindEncoder: () => ipcRenderer.invoke('camera-recording:find-encoder'),
+  cameraRecordingOpenPluginPage: () => ipcRenderer.invoke('camera-recording:open-plugin-page'),
+  cameraRecordingReportObs: (activity) => ipcRenderer.send('camera-recording:obs-state', activity),
+  onCameraRecordingStatusChanged: (callback) => {
+    const handler = (_event, status) => callback(status);
+    ipcRenderer.on('camera-recording:status-changed', handler);
+    return () => ipcRenderer.removeListener('camera-recording:status-changed', handler);
+  },
+
   // OBS Setup tool (bundled standalone binary — PRE-392)
   obsSetupRun: () => ipcRenderer.invoke('obs-setup:run'),
   obsSetupGetVersionInfo: () => ipcRenderer.invoke('obs-setup:get-version-info'),
@@ -209,6 +221,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.removeAllListeners('discord:status-changed');
     ipcRenderer.removeAllListeners('discord:voice-state-changed');
     ipcRenderer.removeAllListeners('prelive:status-changed');
+    ipcRenderer.removeAllListeners('camera-recording:status-changed');
     ipcRenderer.removeAllListeners('app:update-status');
   }
 });

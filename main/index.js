@@ -32,9 +32,12 @@ const {
   MAX_DIRECTORY_ENTRIES: AUDIO_MAX_DIRECTORY_ENTRIES,
 } = require('../config/audio-file-contract');
 const audioFileGuard = require('./audio-file-guard');
-const { ObsWatchdog } = require('./obs-watchdog');
+const { ObsWatchdog, listObsProcesses } = require('./obs-watchdog');
 const { showCountdownWindow } = require('./obs-watchdog-prompt');
 const { SystemHealthMonitor } = require('./system-health');
+const { CameraFiles } = require('./camera-files');
+const { CameraUploads } = require('./camera-uploads');
+const { findHardwareEncoder } = require('./obs-encoders');
 
 // PRE-385 (rename to Prelive Deck): pin userData to the pre-rename path BEFORE
 // anything below reads or writes it — the Store constructed a few lines down,
@@ -197,9 +200,10 @@ const tray = new TrayController({
 });
 
 // Reopens OBS after a crash mid-stream (see main/obs-watchdog.js).
+const obsConfigDir = path.join(app.getPath('appData'), 'obs-studio');
 const obsWatchdog = new ObsWatchdog({
   store,
-  configDir: path.join(app.getPath('appData'), 'obs-studio'),
+  configDir: obsConfigDir,
   showCountdown: (seconds, actions, explanation) => {
     notifyObsWatchdog(`OBS crashed. Reopening and going live again in ${seconds} s. ${explanation}`.trim());
     return showCountdownWindow(BrowserWindow, seconds, actions);
@@ -218,6 +222,32 @@ const systemHealth = new SystemHealthMonitor({
   watchedObsPid: () => obsWatchdog.runningPid(),
   isAlive: (pid) => obsWatchdog.isAlive(pid),
   ownNames: ['Prelive Deck', path.basename(process.execPath, '.exe')],
+});
+
+// Camera recordings for Prelive's clips (see docs/CAMERA_RECORDING.md).
+const cameraFolder = path.join(app.getPath('videos'), 'Prelive Camera');
+const cameraUploads = new CameraUploads({
+  store,
+  client: preliveClient,
+  files: new CameraFiles({
+    folder: cameraFolder,
+    manifestPath: path.join(app.getPath('userData'), 'camera-files.json'),
+  }),
+  notify: notifyObsWatchdog,
+  isObsRunning: async () => {
+    if (obsWatchdog.runningPid()) return true;
+    const processes = await listObsProcesses();
+    return processes ? processes.length > 0 : null;
+  },
+  freeBytes: async () => {
+    const disk = await fs.statfs(path.dirname(cameraFolder));
+    return disk.bavail * disk.bsize;
+  },
+});
+cameraUploads.on('status', (status) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('camera-recording:status-changed', status);
+  }
 });
 
 // HID stop button — dead-simple raw-byte pattern matching.
@@ -364,6 +394,9 @@ function createWindow() {
     }, 500);
   }
 
+  // Nobody is left to say when a stream starts.
+  mainWindow.webContents.on('render-process-gone', () => cameraUploads.reportObs('offline'));
+
   tray.attach(mainWindow);
   mainWindow.on('resize', saveWindowBounds);
   mainWindow.on('move', saveWindowBounds);
@@ -429,6 +462,7 @@ app.whenReady().then(() => {
 
   // Begin the slow background history refresh (no-op until a key is paired).
   preliveClient.start();
+  cameraUploads.start();
 
   nowPlayingServer = new NowPlayingServer({
     port: 3006,
@@ -527,6 +561,7 @@ app.on('window-all-closed', () => {
   // Stop the prelive history refresh timer (the stored key persists; it resumes
   // on next launch).
   preliveClient.stop();
+  cameraUploads.stop();
   // Stop the update check timers (a downloaded update still installs on quit
   // via autoInstallOnAppQuit — this only clears the polling intervals).
   autoUpdaterManager.stop();
@@ -1183,7 +1218,9 @@ const PRELIVE_API_KEYS_URL = 'https://prelive.ai/settings?tab=api-keys';
 // Store the pasted games:read key, trigger an immediate fetch, and return the
 // resulting status. The key is never returned to the renderer.
 ipcMain.handle('prelive:set-api-key', async (event, apiKey) => {
-  return preliveClient.setApiKey(typeof apiKey === 'string' ? apiKey : '');
+  const status = await preliveClient.setApiKey(typeof apiKey === 'string' ? apiKey : '');
+  cameraUploads.keyChanged();
+  return status;
 });
 
 // Current pairing/fetch status — never includes the API key.
@@ -1201,6 +1238,16 @@ ipcMain.handle('prelive:mark-moment', async () => {
 ipcMain.handle('prelive:disconnect', async () => {
   return preliveClient.disconnect();
 });
+
+// --- Camera recording IPC Handlers ---
+
+const SOURCE_RECORD_URL = 'https://obsproject.com/forum/resources/source-record.1285/';
+
+ipcMain.handle('camera-recording:get-status', () => cameraUploads.status());
+ipcMain.handle('camera-recording:set-settings', (event, patch) => cameraUploads.setSettings(patch || {}));
+ipcMain.handle('camera-recording:find-encoder', () => findHardwareEncoder(obsConfigDir));
+ipcMain.handle('camera-recording:open-plugin-page', () => shell.openExternal(SOURCE_RECORD_URL));
+ipcMain.on('camera-recording:obs-state', (event, activity) => cameraUploads.reportObs(activity));
 
 // --- OBS Setup tool IPC Handlers (PRE-392) ---
 //
